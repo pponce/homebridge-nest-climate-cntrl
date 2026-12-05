@@ -397,7 +397,9 @@ test('whole-Fahrenheit commands accept half-Celsius feedback without masking a s
   await f.engine.tick();
   assert.equal(f.rule('rooms').paused, false);
   assert.ok(Math.abs(f.rule('rooms').desiredTemperature - (21 + 1 / 1.8)) < 0.000001);
-  assert.equal(f.commands.length, 1);
+  assert.equal(f.commands.length, 2, 'a confirmed manual step can immediately reconcile the bounded Fahrenheit target');
+  await f.engine.tick();
+  assert.equal(f.commands.length, 2, 'rounded feedback does not repeat the manual adjustment');
 });
 
 test('sensor recovery cannot bypass the heating update interval after restoring a fallback target', async (t) => {
@@ -1765,7 +1767,7 @@ test('HomeKit room view is opt-in per thermostat and uses fresh group values wit
   assert.equal(f.engine.homeKitRoom('T'), null);
 });
 
-test('HomeKit desired-target edits stay absolute even with manual pause enabled and retain the write interval', async (t) => {
+test('HomeKit desired-target edits apply immediately with manual pause enabled and retain automatic timing', async (t) => {
   const f = await fixture(t, { temperature: [{ ...temperatureRule, manualTargetBehavior: 'pause' }] });
   f.devices.push({ serialNumber: 'T', homeKitRoomTemperature: true });
   await f.engine.tick();
@@ -1777,7 +1779,8 @@ test('HomeKit desired-target edits stay absolute even with manual pause enabled 
   assert.equal(f.rule('rooms').desiredTemperature, 23);
   assert.equal(f.rule('rooms').savedDesiredTemperature, 21);
   assert.equal(f.rule('rooms').paused, false);
-  assert.equal(f.commands.length, writes, 'manual room edits do not bypass the heating interval');
+  assert.equal(f.commands.length, writes + 2, 'each intentional room edit bypasses the automatic heating interval');
+  assert.equal(f.commands.at(-1).target_temperature_low, 24.5);
   assert.equal(f.engine.homeKitRoom('T').desiredTemperature, 23);
   assert.equal(updates, 2);
   f.advance(5 * minute);
@@ -1792,16 +1795,71 @@ test('HomeKit desired-target edits stay absolute even with manual pause enabled 
   assert.equal(f.engine.homeKitRoom('T'), null);
 });
 
-test('HomeKit room edits preserve pending compensation acknowledgement and do not write a direct Nest target', async (t) => {
+test('HomeKit room edits reconcile confirmed compensation before immediately applying the bounded target', async (t) => {
   const f = await fixture(t);
   f.devices.push({ serialNumber: 'T', homeKitRoomTemperature: true });
   assert.equal(f.engine.leases.get('temperature:T').pending, true);
   await f.engine.setHomeKitRoomTarget('thermostat', { ruleId: 'rooms', value: 20 });
   assert.equal(f.rule('rooms').desiredTemperature, 20);
   assert.equal(f.rule('rooms').paused, false);
-  assert.equal(f.engine.leases.get('temperature:T').pending, false);
-  assert.equal(f.commands.length, 1);
-  assert.equal(f.dashboard.devices.get('T').data.target_temperature_low, 22.5);
+  assert.equal(f.engine.leases.get('temperature:T').pending, true);
+  assert.equal(f.commands.length, 2);
+  assert.equal(f.dashboard.devices.get('T').data.target_temperature_low, 21.5);
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 20);
+  assert.equal(f.commands.length, 2);
+});
+
+test('manual room changes bypass the interval once and subsequent automatic sensor adjustments still wait', async (t) => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  await f.engine.setRoomTarget('thermostat', { ruleId: 'rooms', value: 23 });
+  assert.equal(f.commands.at(-1).target_temperature_low, 24.5);
+  const writes = f.commands.length;
+  await f.engine.tick();
+  f.source('room').temperature = 24;
+  await f.engine.tick();
+  assert.equal(f.commands.length, writes);
+  assert.equal(f.rule('rooms').temperatureControl, 'interval');
+  await f.engine.setRoomTarget('thermostat', { ruleId: 'rooms', value: 23 });
+  assert.equal(f.commands.length, writes, 'resubmitting the same target cannot bypass automatic timing');
+  f.advance(5 * minute);
+  await f.engine.tick();
+  assert.equal(f.commands.length, writes + 1);
+  assert.equal(f.commands.at(-1).target_temperature_low, 23);
+});
+
+test('manual room changes wait only for pending device feedback, then apply once without the automatic interval', async (t) => {
+  const f = await fixture(t, {});
+  f.noAck();
+  f.rules({ temperature: [temperatureRule] });
+  await f.engine.tick();
+  await f.engine.setRoomTarget('thermostat', { ruleId: 'rooms', value: 23 });
+  assert.equal(f.commands.length, 1, 'do not overwrite an unconfirmed command');
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 22.5 }, 'A');
+  await f.engine.tick();
+  assert.equal(f.commands.length, 2);
+  assert.equal(f.commands.at(-1).target_temperature_low, 24.5);
+  await f.engine.tick();
+  assert.equal(f.commands.length, 2, 'do not repeat the manual adjustment while its feedback is pending');
+});
+
+test('confirmed native and Apple Home manual changes reconcile current sensor compensation immediately', async (t) => {
+  for (const homeKit of [false, true]) {
+    const f = await fixture(t);
+    await f.engine.tick();
+    f.source('room').temperature = 24;
+    await f.engine.tick();
+    const requests = homeKit ? await f.engine.manualThermostat('thermostat', { target_temperature_low: 23.5 }) : null;
+    if (requests) await f.engine.manualThermostatResult(requests, true);
+    f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+    await f.engine.tick();
+    assert.equal(f.rule('rooms').desiredTemperature, 22);
+    assert.equal(f.commands.at(-1).target_temperature_low, 22);
+    assert.equal(f.commands.length, 2);
+    await f.engine.tick();
+    assert.equal(f.commands.length, 2);
+  }
 });
 
 test('HomeKit room writes reject disabled settings, wrong ownership, invalid targets and paused rules', async (t) => {
@@ -2184,7 +2242,7 @@ test('restart status names only the feedback still missing', async (t) => {
   await restarted.stop();
 });
 
-test('web desired-target edits work with HomeKit projection off and preserve group, interval and restart target', async (t) => {
+test('web desired-target edits apply immediately with HomeKit projection off and preserve group and restart target', async (t) => {
   const f = await fixture(t, { temperature: [{ ...temperatureRule, manualTargetBehavior: 'pause' }] });
   await f.engine.tick();
   assert.equal(f.engine.homeKitRoom('T'), null);
@@ -2197,7 +2255,8 @@ test('web desired-target edits work with HomeKit projection off and preserve gro
   assert.equal(f.rule('rooms').desiredTemperature, 23);
   assert.equal(f.rule('rooms').savedDesiredTemperature, 21);
   assert.equal(f.rule('rooms').paused, false);
-  assert.equal(f.commands.length, writes);
+  assert.equal(f.commands.length, writes + 1);
+  assert.equal(f.commands.at(-1).target_temperature_low, 24.5);
   await assert.rejects(f.dashboard.setTemperatureTarget({ serial: 'T', expected: model.expected, values: { value: 24 } }), { status: 409 });
   await f.engine.stop();
   const restarted = await restartFixture(f);
@@ -2535,6 +2594,86 @@ async function useFanMapping(f, ranges = sevenSpeedRanges) {
     return view;
   };
 }
+
+test('explicit Resume replaces a manual high fan setting with off or the current mapped speed', async (t) => {
+  for (const warm of [false, true]) {
+    const rule = { ...fanRule, speedMode: 'curve', desiredTemperature: 22, startGap: 1, fullSpeedGap: 5,
+      minimumSpeed: 1, maximumSpeed: 75 };
+    const f = await fixture(t, { fans: [rule] });
+    await useFanMapping(f);
+    f.source('fan').running = true; f.source('fan').speed = 85;
+    await f.engine.tick();
+    assert.equal(f.rule('fans').phase, 'paused');
+    f.source('room').temperature = warm ? 25 : 20.5;
+    await f.engine.control({ id: 'fans', action: 'resume' });
+    assert.equal(f.engine.fanOverrides.size, 0);
+    if (warm) {
+      assert.equal(f.fanSpeedCommands.at(-1).speed, 42);
+      assert.equal(f.source('fan').running, true);
+    } else {
+      assert.equal(f.fanSpeedCommands.length, 0, 'off must not change speed or briefly turn the fan on');
+      assert.equal(f.fanCommands.at(-1).running, false);
+      assert.equal(f.source('fan').running, false);
+    }
+    await f.engine.tick();
+    const writes = f.fanCommands.length + f.fanSpeedCommands.length;
+    await f.engine.tick();
+    assert.equal(f.fanCommands.length + f.fanSpeedCommands.length, writes);
+    f.source('room').temperature = 20.5;
+    await f.engine.tick(); await f.engine.tick();
+    assert.equal(f.source('fan').running, false, 'clearing the condition cannot restore the old manual Speed 6');
+    f.source('fan').running = true; f.source('fan').speed = 85;
+    await f.engine.tick();
+    assert.equal(f.rule('fans').phase, 'paused', 'a subsequent manual change still wins');
+    assert.equal(f.source('fan').running, true);
+  }
+});
+
+test('fan Resume bypasses the automatic command interval and uses current readings for power-only rules', async (t) => {
+  const f = await fixture(t, { fans: [fanRule] });
+  f.source('room').temperature = 27;
+  await f.engine.tick(); await f.engine.tick();
+  f.source('fan').running = false;
+  await f.engine.tick();
+  await f.engine.control({ id: 'fans', action: 'resume' });
+  assert.equal(f.source('fan').running, true, 'explicit Resume can turn the fan on within one minute');
+  await f.engine.tick();
+  f.source('fan').speed = 85;
+  await f.engine.tick();
+  f.source('room').temperature = 20.5;
+  await f.engine.control({ id: 'fans', action: 'resume' });
+  assert.equal(f.source('fan').running, false);
+});
+
+test('fan Resume with missing readings or pending feedback cannot send or repeat an unconfirmed off command', async (t) => {
+  const f = await fixture(t, { fans: [{ ...fanRule, speedMode: 'fixed', fixedSpeed: 50 }] });
+  f.source('fan').running = true; f.source('fan').speed = 85;
+  await f.engine.tick();
+  f.source('room').available = false;
+  await f.engine.control({ id: 'fans', action: 'resume' });
+  assert.equal(f.fanCommands.length, 0);
+  f.source('room').available = true; f.noAck();
+  await f.engine.tick();
+  assert.equal(f.fanCommands.length, 1);
+  assert.equal(f.fanCommands[0].running, false);
+  f.advance(3 * minute); await f.engine.tick();
+  assert.equal(f.fanCommands.length, 1);
+  f.source('fan').running = false;
+  await f.engine.tick();
+  assert.equal(f.rule('fans').paused, false);
+  assert.equal(f.fanCommands.length, 1);
+});
+
+test('resuming an idle fan rule cannot stop a fan requested by another eligible rule', async (t) => {
+  const f = await fixture(t, { fans: [{ ...fanRule, id: 'idle', priority: 2 },
+    { ...fanRule, id: 'running', priority: 1, threshold: 18 }] });
+  await f.engine.tick();
+  const writes = f.fanCommands.length;
+  await f.engine.control({ id: 'idle', action: 'resume' });
+  assert.equal(f.source('fan').running, true);
+  assert.equal(f.engine.fanWinners.get('fan'), 'running');
+  assert.equal(f.fanCommands.length, writes);
+});
 
 test('mapped fixed speed accepts settled feedback, retains ownership and detects a different physical setting', async (t) => {
   const rule = { ...fanRule, speedMode: 'fixed', fixedSpeed: 75 };

@@ -13,6 +13,12 @@ const powerReady = (source, now) => source?.kind === 'fan' && source.available &
   typeof source.running === 'boolean' && Number.isFinite(source.lastReadAt) &&
   source.lastReadAt <= now + 1000 && now - source.lastReadAt <= 90000;
 
+export function finishFanResume(state, id) {
+  if (state.fanResumeTargets) {
+    state.fanResumeTargets = state.fanResumeTargets.filter((target) => target !== id);
+  }
+}
+
 export function prepareFanRules(engine) {
   const states = [...engine.states.values()].filter((state) => state.rule.kind === 'fan');
   const known = new Set(states.flatMap((state) => state.rule.targetIds));
@@ -83,6 +89,18 @@ export function prepareFanRules(engine) {
     for (const id of rule.targetIds) {
       // An unknown higher-priority condition reserves the fan instead of permitting a surprising fallback.
       if (!engine.fanOverrides.has(id) && state.fanPlan.demand !== false && !winners.has(id)) {
+        winners.set(id, state);
+      }
+    }
+  }
+  for (const state of states) {
+    // An explicit Resume owns the current off decision too. A requesting rule always
+    // wins first, so resuming an idle rule cannot stop another rule's active fan.
+    for (const id of state.fanResumeTargets ?? []) {
+      if (!state.rule.targetIds.includes(id) || winners.has(id) && winners.get(id) !== state) {
+        finishFanResume(state, id);
+      } else if (state.rule.enabled && !state.paused && state.windowStatus?.active !== false &&
+          state.occupancyStatus?.matches === true && state.fanPlan?.demand === false && !engine.fanOverrides.has(id)) {
         winners.set(id, state);
       }
     }
@@ -337,6 +355,21 @@ export async function runFanSpeed(engine, state, targetIds) {
       continue;
     }
     state.fanSpeedObserved[id] = fanState(source);
+    const resuming = state.fanResumeTargets?.includes(id) === true;
+    if (resuming) {
+      // Resume ends the manual setting. Off becomes the idle state for this run;
+      // later manual changes still release ownership and establish a new hold.
+      lease ??= { kind: 'fan', mode: 'speed', targetId: id, owner: rule.id, maximum: limits.maximum,
+        before: fanState(source), expected: fanState(source), sentAt: engine.now(), step: 'power', pending: false };
+      lease.baseline = { running: false, speed: source.speed };
+      engine.leases.set(key, lease);
+      if (!plan.demand) {
+        finishFanResume(state, id);
+        if (source.running) await write(engine, key, lease, source, { running: false, speed: source.speed }, state);
+        else engine.leases.delete(key);
+        continue;
+      }
+    }
     if (!plan.demand) {
       if (lease) {
         await releaseFanSpeed(engine, key, lease);
@@ -344,13 +377,14 @@ export async function runFanSpeed(engine, state, targetIds) {
       continue;
     }
     if (source.running && sameFanSpeed(source.speed, speed, source.speedMapping)) {
+      finishFanResume(state, id);
       continue;
     }
     // Complete a staged start promptly; subsequent changes are limited to once a minute.
     const stagedStart = lease?.step === 'speed' && !source.running && sameFanSpeed(source.speed, speed, source.speedMapping);
     const overCap = source.running && source.speed > limits.maximum &&
       !speedWithinLimits(source, source.speed, 1, limits.maximum);
-    if (!stagedStart && !overCap && Number.isFinite(state.fanWrites[id]) && engine.now() - state.fanWrites[id] < MINUTE) {
+    if (!resuming && !stagedStart && !overCap && Number.isFinite(state.fanWrites[id]) && engine.now() - state.fanWrites[id] < MINUTE) {
       state.phase = 'waiting';
       state.reason = 'Waiting for the one-minute fan-speed update interval.';
       state.nextChangeAt = state.fanWrites[id] + MINUTE;
@@ -359,7 +393,7 @@ export async function runFanSpeed(engine, state, targetIds) {
     const atEnd = speed === supportedSpeed(source, limits.minimum, limits.minimum, limits.maximum) ||
       speed === supportedSpeed(source, limits.maximum, limits.minimum, limits.maximum);
     const mappedChange = mappedSpeed(source.speedMapping, source.speed) && mappedSpeed(source.speedMapping, speed);
-    if (!mappedChange && rule.speedMode === 'curve' && lease && source.running && !overCap && !atEnd &&
+    if (!resuming && !mappedChange && rule.speedMode === 'curve' && lease && source.running && !overCap && !atEnd &&
         Math.abs(source.speed - speed) < 5) {
       continue;
     }
@@ -368,6 +402,7 @@ export async function runFanSpeed(engine, state, targetIds) {
       lease = { kind: 'fan', mode: 'speed', targetId: id, owner: rule.id, baseline, maximum: limits.maximum };
     }
     lease.maximum = limits.maximum;
+    finishFanResume(state, id);
     await write(engine, key, lease, source, { running: true, speed }, state);
   }
 }

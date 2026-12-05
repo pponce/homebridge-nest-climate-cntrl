@@ -53,6 +53,7 @@ const state = {
   page: 'overview', sourceFilter: 'all', ruleKind: 'temperature', ruleId: null, discovering: false,
 };
 const ruleKey = { temperature: 'temperature', presence: 'occupancy', fan: 'fans' };
+const ruleCommands = new Set();
 const pageDetails = {
   accounts: ['Connect your home', 'Accounts & web access'],
   overview: ['Your home at a glance', 'Climate overview'], sources: ['Connected rooms, clearer choices', 'Sensors & fans'],
@@ -607,7 +608,7 @@ async function applyTemperature(device, edit) {
     if (!current()) return;
     if (!response.accepted) throw new Error('The temperature change was not accepted.');
     command.afterRead = statusRead;
-    if (response.source === 'room') command.message = 'Desired room temperature saved. The rule keeps its update interval.';
+    if (response.source === 'room') command.message = 'Desired room temperature saved. Applying the bounded Nest target as soon as device feedback permits.';
     await refreshPendingEco();
   } catch (error) {
     if (!current()) return;
@@ -623,46 +624,60 @@ async function applyTemperature(device, edit) {
 }
 
 function renderTargetEditor(device) {
-  const edit = targetEdits.get(device.serial); if (!edit) return null;
+  const command = targetCommands.get(device.serial); const pending = command?.phase === 'pending';
+  const model = pending ? command.model : device.temperatureTarget;
+  const unit = temperatureUnit();
+  const edit = targetEdits.get(device.serial) || (model?.available ? { model: structuredClone(model), unit,
+    values: Object.fromEntries(model.fields.map((field) => [field.key,
+      displayTemperature(pending ? command.values[field.key] : field.value, unit).toFixed(1)])) } : null);
+  if (!edit) return null;
   const section = el('form', undefined, 'target-editor');
   section.setAttribute('aria-label', 'Temperature editor for ' + device.data.description);
-  const changed = !usable(device) || state.restarting || edit.unit !== temperatureUnit() || ecoCommands.get(device.serial)?.phase === 'pending' || !device.temperatureTarget?.available || device.temperatureTarget.expected !== edit.model.expected;
-  section.append(el('h4', edit.model.source === 'room' ? 'Desired room temperature' : 'Nest target temperature'));
-  section.append(el('p', changed ? 'Control or target changed while editing. Cancel and reopen to use the current setting.' : edit.model.note, 'small-note'));
+  section.setAttribute('aria-busy', String(pending));
+  const changed = !usable(device) || state.restarting || edit.unit !== unit || ecoCommands.get(device.serial)?.phase === 'pending' || !device.temperatureTarget?.available || device.temperatureTarget.expected !== edit.model.expected;
+  const blocked = changed || pending;
   const inputs = [];
+  const steppers = [];
   for (const field of edit.model.fields) {
     const group = el('div', undefined, 'target-field');
     const label = el('label', field.label + ' (°' + edit.unit + ')');
     const input = el('input'); input.type = 'number'; input.inputMode = 'decimal'; input.step = 'any';
     input.id = 'target-' + device.serial + '-' + field.key; label.htmlFor = input.id;
     input.min = displayTemperature(edit.model.minimum, edit.unit); input.max = displayTemperature(edit.model.maximum, edit.unit);
-    input.value = edit.values[field.key]; input.required = true; input.disabled = changed;
+    input.value = edit.values[field.key]; input.required = true; input.disabled = blocked;
     const step = edit.unit === 'F' ? 1 : 0.5;
     const adjust = (direction) => {
       const number = Number(input.value); if (!Number.isFinite(number) || input.value === '') return;
       input.value = Number(Math.max(Number(input.min), Math.min(Number(input.max), number + direction * step)).toFixed(1));
-      input.dispatchEvent(new Event('input')); input.focus();
+      input.dispatchEvent(new Event('input'));
+      if (!apply.disabled) applyTemperature(device, edit);
     };
     const minus = button('−', () => adjust(-1), 'target-step'); minus.setAttribute('aria-label', 'Decrease ' + field.label.toLowerCase());
     const plus = button('+', () => adjust(1), 'target-step'); plus.setAttribute('aria-label', 'Increase ' + field.label.toLowerCase());
-    minus.disabled = plus.disabled = changed;
+    minus.id = input.id + '-decrease'; plus.id = input.id + '-increase';
+    steppers.push({ input, minus, plus });
     const row = el('div', undefined, 'target-stepper'); row.append(minus, input, plus); group.append(label, row); section.append(group);
-    inputs.push(input); input.addEventListener('input', () => { edit.values[field.key] = input.value; validate(); });
+    inputs.push(input); input.addEventListener('input', () => { edit.values[field.key] = input.value; targetEdits.set(device.serial, edit); validate(); });
   }
-  const limits = el('p', 'Range: ' + formatTemp(edit.model.minimum) + '–' + formatTemp(edit.model.maximum) +
-    (edit.model.minimumGap ? '. Keep at least ' + displayTemperature(edit.model.minimumGap, edit.unit, true).toFixed(1) + '°' + edit.unit + ' between heating and cooling.' : '.'), 'small-note');
-  section.append(limits);
+  section.title = edit.model.note + ' Range: ' + formatTemp(edit.model.minimum) + '–' + formatTemp(edit.model.maximum) + '.';
   const error = el('p', '', 'target-error'); error.setAttribute('role', 'status');
   const actions = el('div', undefined, 'target-editor-actions');
-  const apply = el('button', 'Apply', 'button primary'); apply.type = 'submit';
+  const apply = el('button', 'Set temperature', 'button primary'); apply.type = 'submit';
   const cancel = button('Cancel', () => {
-    targetEdits.delete(device.serial); renderThermostats(); $('edit-target-' + device.serial)?.focus();
+    targetEdits.delete(device.serial); renderThermostats(); $('target-' + device.serial + '-' + device.temperatureTarget?.fields?.[0]?.key)?.focus();
   });
   function validate() {
     const values = inputs.map((input) => celsiusTemperature(Number(input.value), edit.unit));
     const gapInvalid = values.length === 2 && values[1] - values[0] < edit.model.minimumGap - 1e-8;
-    error.textContent = gapInvalid ? 'Increase the gap between heating and cooling.' : '';
-    apply.disabled = changed || gapInvalid || inputs.some((input) => input.value === '' || !input.checkValidity());
+    const draft = targetEdits.has(device.serial);
+    error.textContent = changed && draft ? 'Control or target changed. Cancel to review the current setting.' :
+      gapInvalid ? 'Increase the gap between heating and cooling.' : '';
+    apply.disabled = blocked || !draft || gapInvalid || inputs.some((input) => input.value === '' || !input.checkValidity());
+    actions.hidden = !draft || pending;
+    for (const { input, minus, plus } of steppers) {
+      minus.disabled = blocked || input.value === '' || Number(input.value) <= Number(input.min);
+      plus.disabled = blocked || input.value === '' || Number(input.value) >= Number(input.max);
+    }
   }
   actions.append(apply, cancel); section.append(error, actions); validate();
   section.addEventListener('submit', (event) => { event.preventDefault(); validate(); if (!apply.disabled) applyTemperature(device, edit); });
@@ -676,18 +691,9 @@ function renderTarget(device, target, fallback) {
   const shown = pending ? command.model : model;
   const values = shown?.available ? shown.fields.map((field) => formatTemp(pending ? command.values[field.key] : field.value)).join('–') : fallback;
   const label = shown?.source === 'room' ? 'Desired room' : 'Nest target · ' + (device.data.hvac_mode || 'Unknown mode');
-  const available = usable(device) && model?.available && !pending && ecoCommands.get(device.serial)?.phase !== 'pending';
-  const edit = button('', () => {
-    if (targetEdits.has(device.serial)) { targetEdits.delete(device.serial); renderThermostats(); return; }
-    const unit = temperatureUnit();
-    targetEdits.set(device.serial, { model: structuredClone(model), unit,
-      values: Object.fromEntries(model.fields.map((field) => [field.key, displayTemperature(field.value, unit).toFixed(1)])) });
-    renderThermostats(); $('target-' + device.serial + '-' + model.fields[0].key)?.focus();
-  }, 'target-edit-button');
-  edit.id = 'edit-target-' + device.serial; edit.disabled = !available;
-  edit.setAttribute('aria-label', 'Edit ' + (shown?.source === 'room' ? 'desired room temperature' : 'Nest target temperature') + ' for ' + device.data.description);
-  edit.setAttribute('aria-expanded', String(targetEdits.has(device.serial))); edit.setAttribute('aria-busy', String(pending));
-  edit.append(el('strong', values), el('span', label), icon('draft')); target.append(edit);
+  const editor = renderTargetEditor(device);
+  if (editor) target.append(editor);
+  else target.append(el('strong', values), el('span', label));
   if (shown?.source === 'room') target.append(el('small', 'Nest target · ' + fallback, 'adjusted-target'));
   if (!model?.available && model?.reason) { target.title = model.reason; }
 }
@@ -740,7 +746,6 @@ function renderThermostats() {
     }
     controls.append(actions);
     if (!host) {
-      const editor = renderTargetEditor(device); if (editor) controls.append(editor);
       const command = targetCommands.get(device.serial);
       if (command) {
         const feedback = el('div', undefined, 'target-feedback'); feedback.setAttribute('role', 'status');
@@ -989,10 +994,24 @@ function renderAutomationOverview() {
       card.append(top);
       if (kind === 'fan') {
         const controller = candidates.find((rule) => rule.id === entry.controllerId);
+        const paused = candidates.filter((rule) => rule.enabled && (rule.paused || entry.override));
         evidenceNote(card, !candidates.length ? 'No fan rule assigned.' : entry.override ?
           manualFanHoldText(entry.manualHold) || 'Automatic control paused: ' + entry.override : controller ?
           (current ? 'Selected rule: ' : 'Last selected rule: ') + controller.name + '. ' + controller.reason : entry.restoring ? 'Restoring the previous fan setting.' :
-            current ? 'No rule currently requests this fan to run.' : 'Rule status is unavailable.');
+            paused.length ? 'Fan automation is paused.' : current ? 'No rule currently requests this fan to run.' : 'Rule status is unavailable.');
+        if (paused.length) {
+          const actions = el('div', undefined, 'fan-resume-actions');
+          for (const candidate of paused) {
+            const busy = ruleCommands.has(candidate.id);
+            const resume = button(busy ? 'Resuming…' : 'Resume ' + candidate.name, () => ruleCommand(candidate.id, 'resume'), 'button primary');
+            resume.disabled = !state.live || !state.status.automation?.available || state.dirty || state.saving || state.restarting || state.sensorSetupBusy || busy;
+            resume.setAttribute('aria-busy', String(busy));
+            actions.append(resume);
+            if (candidate.targetIds?.length > 1) actions.append(el('small', 'Resumes this rule for all ' + candidate.targetIds.length + ' selected fans.', 'small-note'));
+          }
+          card.append(actions);
+          if (state.dirty) evidenceNote(card, 'Save or discard edits to resume fan automation.');
+        }
         overviewFanCurve(card, runtime, entry);
       } else evidenceNote(card, entry.reason || 'Waiting for rule evaluation.');
       const details = el('details', undefined, 'automation-evidence'); details.dataset.evidence = entry.id; details.open = expanded.has(entry.id);
@@ -1993,14 +2012,16 @@ function occupancyEvidence(host, condition) {
 }
 
 async function ruleCommand(id, action) {
-  if (state.dirty || state.saving || state.sensorSetupBusy) return;
+  if (state.dirty || state.saving || state.sensorSetupBusy || state.restarting || !state.live || ruleCommands.has(id)) return;
   const current = state.status.automation?.rules?.find((entry) => entry.id === id);
   if (action === 'resume' && current?.sensorSetup?.canPrepare) {
     await sensorSetupAction(id, 'prepareSensors', current.sensorSetup);
     return;
   }
-  try { state.status.automation = await api('/rules/command', { method: 'POST', body: { id, action, ...(['home', 'away'].includes(action) ? { minutes: 60 } : {}) } }); renderRulePreview(); }
+  ruleCommands.add(id); renderAutomationOverview();
+  try { state.status.automation = await api('/rules/command', { method: 'POST', body: { id, action, ...(['home', 'away'].includes(action) ? { minutes: 60 } : {}) } }); }
   catch (error) { notice(error.message, 'danger'); }
+  finally { ruleCommands.delete(id); renderRuleStatuses(); renderRulePreview(); renderThermostats(); }
 }
 async function sensorSetupAction(id, action, setup) {
   const restoring = action === 'restoreSensors';

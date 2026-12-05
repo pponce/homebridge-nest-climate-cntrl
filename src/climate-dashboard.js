@@ -287,7 +287,7 @@ export class ClimateDashboard {
     const rule = rules.find((entry) => entry.id === room?.ruleId);
     const model = { available: true, source: room ? 'room' : 'nest', mode: data.hvac_mode,
       ruleId: rule?.id, ruleName: rule?.name, fields, minimum: 9, maximum: 32, minimumGap: fields.length === 2 ? 1.5 : 0,
-      note: room ? 'The selected sensors stay active. Nest adjusts within the rule’s limits and update interval.' :
+      note: room ? 'Your change applies immediately within the rule’s adjustment limit. Automatic adjustments use the minimum update interval.' :
         rules.some((entry) => entry.enabled && entry.paused) ?
           'The climate rule is paused. This changes Nest directly and leaves the rule paused.' :
           'This changes the target on Nest.' };
@@ -330,7 +330,7 @@ export class ClimateDashboard {
         await this.command(id, values, { guard: ready });
       }
       return { accepted: true, source: model.source, message: model.source === 'room' ?
-        'Desired room temperature saved. The rule keeps its update interval.' : 'Waiting for Nest confirmation.' };
+        'Desired room temperature saved. Applying the bounded Nest target as soon as device feedback permits.' : 'Waiting for Nest confirmation.' };
     } finally {
       this.busy = false;
     }

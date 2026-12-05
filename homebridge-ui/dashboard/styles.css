@@ -124,28 +124,29 @@ svg { display: block; }
 .device-symbol { width: 34px; height: 34px; border-radius: 10px; color: var(--accent); background: var(--accent-wash); display: inline-flex; align-items: center; justify-content: center; }
 .card-title h3 { font-size: 15px; }
 .card-title small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; }
-.temperature-row { display: flex; align-items: flex-start; justify-content: space-between; margin: 21px 0 16px; gap: 12px; }
+.temperature-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; margin: 21px 0 16px; gap: 12px; }
 .current-temperature { padding-top: 8px; font-size: 58px; line-height: 1; font-weight: 400; letter-spacing: -3.3px; font-variant-numeric: tabular-nums; }
 .current-temperature span { font-size: 24px; letter-spacing: -.5px; vertical-align: top; display: inline-block; margin-top: 8px; color: var(--muted); }
-.temperature-target { text-align: right; color: var(--muted); font-size: 10px; }
+.temperature-target { text-align: right; color: var(--muted); font-size: 10px; max-width: 100%; }
 .temperature-target strong { display: block; font-size: 19px; font-weight: 550; color: var(--text); margin-bottom: 1px; }
-.target-edit-button { position: relative; min-height: 48px; padding: 8px 28px 8px 10px; text-align: right; color: var(--muted); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px; }
-.target-edit-button > span:last-child { position: absolute; right: 7px; top: 14px; color: var(--accent); }
-.target-edit-button .icon { width: 15px; height: 15px; }
-.target-edit-button[aria-busy="true"] { opacity: 1; border-style: dashed; }
 .adjusted-target { display: block; margin-top: 5px; }
-.target-editor { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
-.target-field { margin-block: 12px; }
+.target-editor { width: 210px; max-width: 100%; text-align: left; }
+.target-editor[aria-busy="true"] { opacity: .7; }
+.target-field + .target-field { margin-top: 12px; }
 .target-field label { display: block; font-size: 12px; margin-bottom: 6px; }
 .target-stepper { display: flex; gap: 8px; max-width: 320px; }
 .target-stepper input { min-width: 0; width: 100%; min-height: 44px; text-align: center; font-size: 20px; }
 .target-step { flex: 0 0 44px; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 24px; }
-.target-editor-actions { display: flex; gap: 10px; margin-top: 12px; }
+.target-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.target-editor-actions[hidden] { display: none; }
 .target-editor-actions button, .target-feedback button { min-height: 44px; }
 .target-error { color: var(--orange); font-size: 12px; }
 .target-feedback { margin-top: 14px; font-size: 12px; line-height: 1.5; }
 .target-feedback small { display: block; color: var(--muted); margin-top: 6px; }
 .target-unavailable { margin-top: 12px; }
+.fan-resume-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.fan-resume-actions button { min-height: 44px; }
+.fan-resume-actions small { flex-basis: 100%; }
 .device-facts { display: flex; gap: 16px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
 .device-facts > span { display: inline-flex; align-items: center; gap: 5px; }
 .device-facts .icon { width: 13px; height: 13px; }
@@ -505,6 +506,7 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
   .current-temperature { font-size: 49px; }
   .card-top { flex-wrap: wrap; }
   .temperature-target strong { font-size: 17px; }
+  .target-editor { width: 180px; }
   .control-row { flex-wrap: wrap; }
   .eco-button, .timer-buttons button, .source-control .button, .source-control select, .save-actions .button { min-height: 44px; }
   .compact-label { font-size: 0; gap: 0; }

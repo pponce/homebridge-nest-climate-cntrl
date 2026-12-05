@@ -1,4 +1,14 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.14
+
+**Direct thermostat controls and immediate return to fan automation.**
+
+- Change the target directly on a standalone thermostat card. The − / + buttons apply a 1°F or 0.5°C change; type an exact temperature and press Enter or **Set temperature**. Pending requests, unsent values, Celsius/Fahrenheit units and Heat • Cool limits remain visible and validated.
+- Apply intentional room-target changes immediately from the dashboard and optional Apple Home room display. Confirmed manual changes from Nest or native Apple Home control can also reconcile the sensor adjustment immediately. The minimum interval governs subsequent automatic adjustments. Adjustment limits, pending device confirmation, Eco, locks, paused rules and controller checks still apply.
+- Resume a paused fan rule directly from its Overview card, including manual fan holds. The button names the rule and identifies when it affects multiple fans. Failed requests remain actionable; offline or unsaved configuration disables immediate controls.
+- On explicit **Resume**, re-evaluate the current run condition and take over the fan: switch it Off when no eligible rule requests it, or apply the current configured speed when the condition is met. The prior manual speed is not restored when that resumed run ends. Resume bypasses the automatic fan interval once; later manual changes still suspend automation. Competing rules, occupancy, time windows and device confirmation remain respected.
+- Reload the dashboard after installing. Existing settings and accessory pairing are retained. Validation covers the supported Node/Homebridge matrix, coverage, package installation, dashboard hosts, mobile layouts and publication helpers. Physical devices have not been hardware-verified.
+
 ## v0.6.13
 
 **More adaptable schedule learning and clearer thermostat settings.**

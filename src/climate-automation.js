@@ -12,7 +12,7 @@ import {
 } from '../homebridge-ui/public/climate-utils.js';
 import { normalizeFanRule, sameFanSpeed } from '../homebridge-ui/public/fan-speed.js';
 import {
-  runFanSpeed, releaseFanSpeed, validSpeedLease, prepareFanRules, handoffFanLease, waitFanFeedback, fanFeedbackAction,
+  runFanSpeed, releaseFanSpeed, validSpeedLease, prepareFanRules, handoffFanLease, waitFanFeedback, fanFeedbackAction, finishFanResume,
 } from './fan-speed-control.js';
 import { TemperatureSensorSetup, nativeSensorAllowsHeating } from './temperature-sensor-setup.js';
 import { explainRule } from './climate-explanations.js';
@@ -185,6 +185,10 @@ export class ClimateAutomation {
         }
         if (state.rule.kind === 'fan') {
           state.rule = normalizeFanRule(state.rule);
+          if (state.fanResumeTargets !== undefined && (!Array.isArray(state.fanResumeTargets) ||
+              state.fanResumeTargets.length > 256 || state.fanResumeTargets.some((id) => typeof id !== 'string'))) {
+            throw new Error('Invalid saved fan resume request');
+          }
         }
         if (state.rule.kind !== 'presence' && state.rule.enabled && !state.paused) {
           state.restartPolicyPending = true;
@@ -1056,11 +1060,14 @@ export class ClimateAutomation {
           !request || Object.keys(request).some((key) => !['ruleId', 'value'].includes(key)) || !validTarget(request.value)) {
         throw new Error('The room-temperature rule is unavailable. Refresh the thermostat before changing its target.');
       }
-      // This is an absolute room target. Retain pending compensation ownership so its feedback
-      // cannot be mistaken for a physical Nest change, and preserve the minimum write interval.
+      // Retain pending compensation ownership until its feedback is confirmed. An intentional
+      // room change gets one immediate bounded adjustment, then normal automatic timing resumes.
       const previous = state.roomTarget;
+      const immediate = request.value !== desiredTarget(state) ||
+        Number.isFinite(state.manualAdjustmentEpoch) && state.manualAdjustmentEpoch === state.targetEpoch;
       state.roomTarget = { value: request.value, source: 'manual' };
       state.targetEpoch = (state.targetEpoch ?? 0) + 1;
+      if (immediate) state.manualAdjustmentEpoch = state.targetEpoch;
       try {
         await this.persist();
       } catch (error) {
@@ -1083,6 +1090,7 @@ export class ClimateAutomation {
       for (const candidate of this.states.values()) {
         if (candidate.rule.kind === 'temperature' && candidate.rule.thermostatId === state.rule.thermostatId) {
           candidate.paused = true;
+          delete candidate.manualAdjustmentEpoch;
           candidate.thermostatPause = reason;
           candidate.phase = 'paused';
           candidate.reason = reason;
@@ -1115,6 +1123,7 @@ export class ClimateAutomation {
     state.lastWriteAt = this.now();
     this.leases.delete('temperature:' + state.rule.thermostatId);
     state.targetEpoch = (state.targetEpoch ?? 0) + 1;
+    if (source === 'manual') state.manualAdjustmentEpoch = state.targetEpoch;
   }
 
   manualFan(id, reason, manual = false, ownerId) {
@@ -1126,6 +1135,7 @@ export class ClimateAutomation {
     }
     for (const state of this.states.values()) {
       if (state.rule.kind === 'fan' && state.rule.targetIds.includes(id)) {
+        finishFanResume(state, id);
         state.fanAssignments = state.fanAssignments?.map((entry) => entry.id === id ?
             { ...entry, selected: false, controller: null, override: reason, manualHold: fanManualHoldStatus(this, id) } : entry);
         if (state.lastAction && (!state.lastAction.targetId || state.lastAction.targetId === id)) {
@@ -1501,9 +1511,11 @@ export class ClimateAutomation {
     state.nextChangeAt = Math.max(state.handoffNotBefore ?? 0,
       Number.isFinite(state.lastWriteAt) ? state.lastWriteAt + (rule.minimumIntervalMinutes ?? 5) * MINUTE : 0) || null;
     if (equal(target(device), proposed)) {
+      delete state.manualAdjustmentEpoch;
       return;
     }
-    if (state.nextChangeAt && this.now() < state.nextChangeAt) {
+    const immediate = Number.isFinite(state.manualAdjustmentEpoch) && state.manualAdjustmentEpoch === state.targetEpoch;
+    if (!immediate && state.nextChangeAt && this.now() < state.nextChangeAt) {
       state.phase = 'waiting';
       state.temperatureControl = 'interval';
       state.reason = 'Waiting for the minimum heating-target update interval.';
@@ -1511,6 +1523,7 @@ export class ClimateAutomation {
     }
     const previousLease = lease && structuredClone(lease);
     const previousWrite = state.lastWriteAt;
+    delete state.manualAdjustmentEpoch;
     lease ??= { kind: 'temperature', targetId: rule.thermostatId, owner: rule.id, baseline: target(device) };
     lease.before = target(device);
     lease.expected = proposed;
@@ -1605,12 +1618,20 @@ export class ClimateAutomation {
         continue;
       }
       state.fanObserved[id] = source.running;
-      // Never switch off a fan that the rule did not turn on.
-      const desired = demand ? true : lease?.baseline;
+      const resuming = state.fanResumeTargets?.includes(id) === true;
+      // Only explicit Resume may take over a pre-existing manual on setting.
+      const desired = demand ? true : resuming ? false : lease?.baseline;
+      if (resuming) {
+        lease ??= { kind: 'fan', targetId: id, owner: rule.id, before: source.running,
+          expected: source.running, sentAt: this.now(), pending: false };
+        lease.baseline = false;
+        this.leases.set(key, lease);
+      }
       if (desired === undefined || source.running === desired) {
+        finishFanResume(state, id);
         continue;
       }
-      if (Number.isFinite(state.fanWrites[id]) && this.now() - state.fanWrites[id] < MINUTE) {
+      if (!resuming && Number.isFinite(state.fanWrites[id]) && this.now() - state.fanWrites[id] < MINUTE) {
         state.phase = 'waiting';
         state.reason = 'Waiting for the minimum room-fan command interval.';
         state.nextChangeAt = state.fanWrites[id] + MINUTE;
@@ -1625,6 +1646,7 @@ export class ClimateAutomation {
       state.fanWrites[id] = lease.sentAt;
       lease.pending = true;
       this.leases.set(key, lease);
+      finishFanResume(state, id);
       await this.persist();
       if (!this.windowPermits(state, id)) {
         this.undoPreparedCommand(key, lease, previousLease, state, previousWrite);
@@ -1947,6 +1969,9 @@ export class ClimateAutomation {
           }
         }
         state.paused = payload.action === 'pause';
+        if (state.rule.kind === 'fan') {
+          state.fanResumeTargets = state.paused ? [] : [...state.rule.targetIds];
+        }
         state.reason = state.paused
           ? 'Paused by you. Owned equipment settings are restored when reachable.'
           : 'Resuming automatic control.';
