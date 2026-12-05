@@ -1067,7 +1067,9 @@ export class ClimateAutomation {
         Number.isFinite(state.manualAdjustmentEpoch) && state.manualAdjustmentEpoch === state.targetEpoch;
       state.roomTarget = { value: request.value, source: 'manual' };
       state.targetEpoch = (state.targetEpoch ?? 0) + 1;
-      if (immediate) state.manualAdjustmentEpoch = state.targetEpoch;
+      if (immediate) {
+        state.manualAdjustmentEpoch = state.targetEpoch;
+      }
       try {
         await this.persist();
       } catch (error) {
@@ -1123,7 +1125,9 @@ export class ClimateAutomation {
     state.lastWriteAt = this.now();
     this.leases.delete('temperature:' + state.rule.thermostatId);
     state.targetEpoch = (state.targetEpoch ?? 0) + 1;
-    if (source === 'manual') state.manualAdjustmentEpoch = state.targetEpoch;
+    if (source === 'manual') {
+      state.manualAdjustmentEpoch = state.targetEpoch;
+    }
   }
 
   manualFan(id, reason, manual = false, ownerId) {

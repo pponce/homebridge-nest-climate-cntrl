@@ -365,8 +365,11 @@ export async function runFanSpeed(engine, state, targetIds) {
       engine.leases.set(key, lease);
       if (!plan.demand) {
         finishFanResume(state, id);
-        if (source.running) await write(engine, key, lease, source, { running: false, speed: source.speed }, state);
-        else engine.leases.delete(key);
+        if (source.running) {
+          await write(engine, key, lease, source, { running: false, speed: source.speed }, state);
+        } else {
+          engine.leases.delete(key);
+        }
         continue;
       }
     }

@@ -137,7 +137,8 @@ export async function checkTemperatureEditor(browser, base, output) {
     assert.ok(Math.abs(writes.at(-1).values.target_temperature_high - 25.5555555556) < 1e-8);
     await page.getByRole('button', { name: 'Stop waiting', exact: true }).click();
     unavailable = true; await refresh(); assert.equal(await form().count(), 0);
-    unavailable = false; disconnected = true; await refresh(); assert.equal(await target().isDisabled(), true);
+    unavailable = false; await refresh();
+    disconnected = true; await refresh(); assert.equal(await target().isDisabled(), true);
     disconnected = false;
     await page.setViewportSize({ width: 1440, height: 1000 }); source = 'room'; mode = 'heat';
     await refresh();  await page.screenshot({ path: path.join(output, 'temperature-room-desktop.png'), fullPage: true });

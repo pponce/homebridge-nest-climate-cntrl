@@ -1851,7 +1851,9 @@ test('confirmed native and Apple Home manual changes reconcile current sensor co
     f.source('room').temperature = 24;
     await f.engine.tick();
     const requests = homeKit ? await f.engine.manualThermostat('thermostat', { target_temperature_low: 23.5 }) : null;
-    if (requests) await f.engine.manualThermostatResult(requests, true);
+    if (requests) {
+      await f.engine.manualThermostatResult(requests, true);
+    }
     f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
     await f.engine.tick();
     assert.equal(f.rule('rooms').desiredTemperature, 22);
