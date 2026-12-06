@@ -1,5 +1,6 @@
 // Real dashboard UI with explicit synthetic API feedback; no thermostat access.
 import assert from 'node:assert/strict';
+import { openFirstRule } from './dashboard-navigation.mjs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -108,6 +109,7 @@ try {
     await page.waitForFunction(() => !document.getElementById('refresh-status').disabled);
   };
   await page.goto('http://127.0.0.1:' + server.address().port + '/#rules');
+  await openFirstRule(page);
   await page.getByRole('switch', { name: 'Enable automatic execution', exact: false }).waitFor();
   await page.getByRole('switch', { name: 'Enable automatic execution', exact: false }).check();
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -155,6 +157,7 @@ try {
   assert.deepEqual(requests.at(-1), { id: 'mixed', action: 'restoreSensors', confirmation: 'confirmed-native-held' });
   config.rules.temperature = [{ ...rule, enabled: true }]; phase = 'unsupported'; owned = false;
   await page.goto('http://127.0.0.1:' + server.address().port + '/#rules'); await page.reload();
+  await openFirstRule(page);
   await page.locator('#rule-runtime').getByText(descriptions.unsupported, { exact: true }).waitFor();
   assert.equal(await page.locator('#rule-runtime').getByRole('button', { name: 'Prepare Nest for group', exact: true }).count(), 0);
   assert.match(await page.locator('#rule-preview').innerText(), /confirmed built-in Nest temperature source/);
