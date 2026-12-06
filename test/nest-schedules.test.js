@@ -29,10 +29,14 @@ const raw = (entries = [row]) => ({
 });
 async function fixture(t, command) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'nest-schedules-'));
-  t.after(() => fs.rm(directory, {
-    recursive: true,
-    force: true,
-  }));
+  const managers = [];
+  t.after(async () => {
+    for (const manager of managers) {
+      await manager.stop();
+      await manager.saving;
+    }
+    await fs.rm(directory, { recursive: true, force: true });
+  });
   const calls = [];
   let now = Date.parse('2026-11-18T12:00:00Z');
   const data = {
@@ -64,7 +68,12 @@ async function fixture(t, command) {
       }
     },
   };
-  const manager = new NestSchedules(dashboard, () => now);
+  const createManager = (clock) => {
+    const manager = new NestSchedules(dashboard, clock);
+    managers.push(manager);
+    return manager;
+  };
+  const manager = createManager(() => now);
   await manager.start();
   const payload = (action, extra = {}) => ({
     serial: 'test',
@@ -74,6 +83,7 @@ async function fixture(t, command) {
   });
   return {
     manager,
+    createManager,
     dashboard,
     calls,
     data,
@@ -123,7 +133,7 @@ test('default policy disables Nest learning once, waits for feedback, and surviv
   });
   await f.manager.ensureRulePolicy('test');
   assert.equal(f.calls.length, 1);
-  const restarted = new NestSchedules(f.dashboard);
+  const restarted = f.createManager();
   await restarted.start();
   assert.ok(restarted.snapshot('test').pending);
   f.data.native_schedules.autoSchedule = false;
@@ -380,7 +390,7 @@ test('corrupt saved preferences prevent automatic policy changes', async (t) => 
   for (const content of ['not json', JSON.stringify({ version: 2 }),
     JSON.stringify({ version: 1, records: { test: { events: [null] } } })]) {
     await fs.writeFile(f.manager.file, content);
-    const manager = new NestSchedules(f.dashboard);
+    const manager = f.createManager();
     await manager.start();
     assert.match(await manager.ensureRulePolicy('test'), /could not be read/);
     await assert.rejects(manager.action(f.payload('auto', { value: false })), /could not be read/);
@@ -412,7 +422,7 @@ test('learning preferences and approved-suggestion state persist across restart 
   await f.manager.observe('test', 22, 'room');
   f.manager.record('test').dismissed = ['reviewed-suggestion'];
   await f.manager.persist();
-  const restored = new NestSchedules(f.dashboard);
+  const restored = f.createManager();
   await restored.start();
   assert.equal(restored.snapshot('test').zone, 'UTC');
   assert.equal(restored.record('test').events.length, 1);
@@ -444,7 +454,7 @@ test('schedule failures retain safe response details after timeout and restart',
   assert.equal(f.manager.snapshot('test').message.includes('has not confirmed'), false);
   assert.equal(warnings.length, 2);
   assert.equal(warnings[0].includes('private response'), false);
-  const restarted = new NestSchedules(f.dashboard, () => Date.parse('2026-11-18T13:00:00Z'));
+  const restarted = f.createManager(() => Date.parse('2026-11-18T13:00:00Z'));
   await restarted.start();
   assert.match(restarted.snapshot('test').message, /COMPLETE\/7/);
   assert.equal(restarted.snapshot('test').lastResponse.responses[0].data[0].details.reason, 'denied');
@@ -575,7 +585,7 @@ test('existing user entries require approval and learned ownership survives conf
   f.data.native_schedules.modes.heat = f.calls[0][1].temperature_schedules.heat;
   f.manager.snapshot('test');
   await f.manager.saving;
-  const restarted = new NestSchedules(f.dashboard, f.manager.now);
+  const restarted = f.createManager(f.manager.now);
   await restarted.start();
   assert.deepEqual(restarted.record('test').learnedEntries, [{ ...row, heat: 22 }]);
   await f.manager.action(f.payload('save', { mode: 'heat', entries: [{ ...row, heat: 22.5 }],
@@ -678,7 +688,7 @@ test('automatic learning preserves other entries and modes, confirms once, and s
   assert.equal(f.manager.snapshot('test').pending, null);
   assert.equal(f.manager.snapshot('test').suggestions.length, 0);
   await f.manager.saving;
-  const restarted = new NestSchedules(f.dashboard, f.manager.now);
+  const restarted = f.createManager(f.manager.now);
   await restarted.start();
   assert.equal(restarted.snapshot('test').autoApply, true);
   await restarted.applyLearned();
@@ -797,7 +807,7 @@ test('failed automatic writes stop, retain uncertainty and do not replay after a
   await enableAutomaticLearning(f);
   assert.match(f.manager.snapshot('test').autoApplyMessage, /stopped/);
   assert.ok(f.manager.snapshot('test').pending.failure);
-  const restarted = new NestSchedules(f.dashboard, f.manager.now);
+  const restarted = f.createManager(f.manager.now);
   await restarted.start();
   await restarted.applyLearned();
   assert.equal(f.calls.length, 1);
@@ -888,12 +898,12 @@ test('new preference fields are validated while legacy records retain manual app
   for (const invalid of [{ autoApply: 'yes' }, { autoApplyError: false }, { autoHandled: [] },
     { autoHandled: { invalid: 'date' } }, { pending: { action: 'auto', at: 1, value: false, autoApply: 'yes' } }]) {
     await fs.writeFile(f.manager.file, JSON.stringify({ version: 1, records: { test: { ...legacy, ...invalid } } }));
-    const manager = new NestSchedules(f.dashboard);
+    const manager = f.createManager();
     await manager.start();
     assert.ok(manager.loadError);
   }
   await fs.writeFile(f.manager.file, JSON.stringify({ version: 1, records: { test: legacy } }));
-  const manager = new NestSchedules(f.dashboard);
+  const manager = f.createManager();
   await manager.start();
   assert.equal(manager.loadError, undefined);
   assert.equal(manager.snapshot('test').autoApply, false);
@@ -926,7 +936,7 @@ test('fixed rule pauses learning and automatic application without changing save
   }
   await assert.rejects(f.manager.action(f.payload('approve', { id: model.suggestions[0].id })), /fixed-temperature rule/);
   await f.manager.persist();
-  const restarted = new NestSchedules(f.dashboard, f.manager.now);
+  const restarted = f.createManager(f.manager.now);
   await restarted.start();
   assert.equal(restarted.snapshot('test').learningPaused, true);
   assert.equal(restarted.snapshot('test').autoApply, true);
