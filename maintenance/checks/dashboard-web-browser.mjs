@@ -1,3 +1,4 @@
+import { checkRuleCards } from './dashboard-rule-cards.mjs';
 import { checkRuleWindows } from './dashboard-rule-windows.mjs';
 import { checkRuleExplanations } from './dashboard-rule-explanations.mjs';
 import { checkScheduleOverview } from './dashboard-schedule.mjs';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { checkSourceRefresh } from './dashboard-source-refresh.mjs';
 import { checkEcoFeedback } from './dashboard-eco-feedback.mjs';
 import { checkTemperatureEditor } from './dashboard-temperature-editor.mjs';
-import { navigate, checkCompactNavigation } from './dashboard-navigation.mjs';
+import { openFirstRule, navigate, checkCompactNavigation } from './dashboard-navigation.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -172,6 +173,7 @@ try {
   await page.getByRole('heading', { name: 'Living room', exact: true }).waitFor();
   await checkSessionStartup(browser, base);
   await checkRuleExplanations(page, output, 'standalone');
+  await checkRuleCards(page, output, 'standalone');
   await checkTextContrast();
   assert.equal(await page.locator('#http-session-warning').isVisible(), true);
   const securePage = await browser.newPage();
@@ -210,6 +212,7 @@ try {
   assert.equal(await page.getByLabel('Default HVAC fan duration').inputValue(), '1h');
   assert.equal(await page.getByRole('switch', { name: 'Show climate rule temperature in Apple Home', exact: false }).first().isChecked(), false);
   await navigate(page, 'Climate rules', false);
+  await openFirstRule(page);
   assert.equal(await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).isChecked(), false);
   const help = page.getByRole('button', { name: 'Help for Room target mode', exact: true });
   const tooltip = page.getByRole('tooltip');
@@ -263,6 +266,7 @@ try {
   assert.equal(await page.getByRole('switch', { name: 'Show climate rule temperature in Apple Home', exact: false }).nth(1).isChecked(), false, 'each thermostat keeps its own setting');
   await upstairsSettings.locator(':scope > summary').click();
   await navigate(page, 'Climate rules', false);
+  await openFirstRule(page);
   await page.getByLabel('Rule name', { exact: true }).fill('Downstairs balance');
   assert.equal(await page.getByLabel('Room target mode', { exact: true }).inputValue(), 'follow');
   assert.equal(await page.getByLabel('Fixed room temperature (°C)', { exact: true }).count(), 0);
@@ -293,10 +297,12 @@ try {
   assert.equal(await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).count(), 0);
   manualRoomTarget = null;
   await page.getByRole('tab', { name: 'Home & away', exact: false }).click();
+  await openFirstRule(page);
   await page.getByRole('button', { name: 'Help for Motion hold (minutes)', exact: true }).click();
   assert.match(await tooltip.innerText(), /Further detections extend the hold/);
   await page.getByText('Home condition met now', { exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Room fans', exact: false }).click();
+  await openFirstRule(page);
   await tooltip.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Help for Turn-off gap (°C)', exact: true }).click();
   assert.match(await tooltip.innerText(), /23.0°C or below/);
@@ -307,6 +313,7 @@ try {
   await page.getByLabel('Rule name', { exact: true }).fill('A concurrent edit');
   await navigate(page, 'Overview');
   await navigate(page, 'Climate rules', false);
+  await openFirstRule(page);
   assert.equal(await page.getByLabel('Rule name', { exact: true }).inputValue(), 'A concurrent edit',
     'Refreshing Overview preserves unsaved rule edits');
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -377,7 +384,9 @@ try {
   await navigate(page, 'Sensors & fans', true);
   await page.locator('#source-list').getByText('68.2°F', { exact: true }).waitFor();
   await navigate(page, 'Climate rules', false);
+  await openFirstRule(page);
   await page.getByRole('tab', { name: 'Temperature', exact: false }).click();
+  await openFirstRule(page);
   assert.equal(await page.getByLabel('Fixed room temperature (°F)', { exact: true }).inputValue(), '71.6');
   assert.equal(await page.getByLabel('Maximum target adjustment (°F)', { exact: true }).inputValue(), '2.7');
   await page.getByLabel('Rule name', { exact: true }).fill('Fahrenheit group');
@@ -393,6 +402,7 @@ try {
   assert.ok(Math.abs(config.rules.temperature[0].desiredTemperature - (70.5 - 32) / 1.8) < 1e-9);
   assert.equal(config.rules.temperature[0].maximumOffset, 1);
   await page.getByRole('tab', { name: 'Room fans', exact: false }).click();
+  await openFirstRule(page);
   assert.equal(await page.getByLabel('Above temperature (°F)', { exact: true }).inputValue(), '75.2');
   assert.equal(await page.getByLabel('Turn-off gap (°F)', { exact: true }).inputValue(), '1.8');
   await page.getByLabel('Above temperature (°F)', { exact: true }).fill('77');
@@ -413,7 +423,9 @@ try {
   await page.waitForFunction(() => document.getElementById('save-bar').hidden);
   assert.deepEqual(config.rules, rulesAfterEditing, 'Unit round trips must not rewrite fractional Celsius values');
   await navigate(page, 'Climate rules', false);
+  await openFirstRule(page);
   await page.getByRole('tab', { name: 'Room fans', exact: false }).click();
+  await openFirstRule(page);
   assert.equal(await page.getByLabel('Above temperature (°C)', { exact: true }).inputValue(), '25');
   assert.equal(await page.getByLabel('Turn-off gap (°C)', { exact: true }).inputValue(), '2');
   assert.equal(commands.length, 0, 'Dashboard unit preferences must never send Nest commands');
@@ -494,7 +506,9 @@ try {
   assert.equal(apple.readUInt32BE(16), 180);
   assert.equal(apple.readUInt32BE(20), 180);
   await navigate(page, 'Climate rules', false);
+  await openFirstRule(page);
   await page.locator('[data-kind="presence"]').click();
+  await openFirstRule(page);
   const nestInput = page.locator('.pick-source').filter({ hasText: 'Nest Home/Away' });
   assert.equal(await nestInput.count(), 1);
   assert.equal(await nestInput.locator('input').isChecked(), true);

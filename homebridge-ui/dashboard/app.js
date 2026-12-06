@@ -50,7 +50,7 @@ document.querySelectorAll('[data-icon]').forEach((node) => node.replaceChildren(
 const state = {
   session: null, envelope: null, config: null, dirty: false, saving: false, live: false, heating: null, restarting: false, restartMessage: '', sensorSetupBusy: false,
   status: { accounts: [], devices: [] }, external: { sources: [], bridges: [] },
-  page: 'overview', sourceFilter: 'all', ruleKind: 'temperature', ruleId: null, discovering: false,
+  page: 'overview', sourceFilter: 'all', ruleKind: 'temperature', ruleId: null, ruleExpanded: false, discovering: false,
 };
 const ruleKey = { temperature: 'temperature', presence: 'occupancy', fan: 'fans' };
 const ruleCommands = new Set();
@@ -324,6 +324,7 @@ function markDirty() {
   }
   renderHeatingRecommendations();
   renderDeviceSettingsSummaries();
+  renderRuleStatuses();
   renderRestart();
   document.querySelectorAll('.sensor-setup button').forEach((control) => { control.disabled = true; });
 }
@@ -1587,6 +1588,16 @@ let fanDrag = null;
 function cancelFanDrag() {
   if (!fanDrag) return;
   const drag = fanDrag; fanDrag = null;
+  if (drag.expanded) {
+    state.ruleExpanded = true; $('rule-editor').hidden = false;
+    const card = [...$('rule-list').children].find((node) => node.dataset.ruleId === state.ruleId);
+    const item = card?.querySelector('.rule-item');
+    if (item) {
+      item.setAttribute('aria-expanded', 'true'); item.setAttribute('aria-pressed', 'true');
+      item.querySelector('.rule-expand-label').replaceChildren(document.createTextNode('Collapse settings'), icon('down'));
+      card.querySelector('.rule-quick-actions').hidden = true;
+    }
+  }
   cancelAnimationFrame(drag.frame);
   drag.handle.closest('.fan-rule-row')?.classList.remove('dragging');
   $('rule-list').querySelectorAll('.drop-before, .drop-after').forEach((row) => row.classList.remove('drop-before', 'drop-after'));
@@ -1612,8 +1623,18 @@ function scrollFanDrag() {
 }
 function startFanDrag(event, rule, handle) {
   if (event.button !== 0 || !event.isPrimary || state.saving || state.restarting || rules().length < 2) return;
+  if (!canCloseRuleEditor()) return;
+  const expanded = state.ruleExpanded;
+  if (state.ruleExpanded) {
+    state.ruleExpanded = false; $('rule-editor').hidden = true;
+    for (const item of $('rule-list').querySelectorAll('.rule-item')) {
+      item.setAttribute('aria-expanded', 'false'); item.setAttribute('aria-pressed', 'false');
+      const label = item.querySelector('.rule-expand-label'); label.replaceChildren(document.createTextNode('Edit rule'), icon('down'));
+    }
+    for (const actions of $('rule-list').querySelectorAll('.rule-quick-actions')) actions.hidden = false;
+  }
   cancelFanDrag();
-  fanDrag = { id: rule.id, pointerId: event.pointerId, handle, startY: event.clientY, y: event.clientY, moving: false };
+  fanDrag = { id: rule.id, pointerId: event.pointerId, handle, startY: event.clientY, y: event.clientY, moving: false, expanded };
   handle.setPointerCapture(event.pointerId);
 }
 document.addEventListener('pointermove', (event) => {
@@ -1657,6 +1678,7 @@ function fanRuleRow(rule, index, count, item) {
 }
 function newRule() {
   if (!state.config || state.saving || state.restarting) return;
+  if (!canCloseRuleEditor()) return;
   if (rules().length >= 32) { toast('Use at most 32 rules per category.'); return; }
   const rule = { id: crypto.randomUUID(), kind: state.ruleKind, enabled: false, sourceIds: [],
     name: state.ruleKind === 'temperature' ? 'New temperature group' : state.ruleKind === 'presence' ? 'Home presence' : 'Room fan comfort' };
@@ -1666,48 +1688,147 @@ function newRule() {
   const fanItems = state.ruleKind !== 'presence' ? orderedFanRules() : null;
   ((state.config.rules ??= {})[ruleKey[state.ruleKind]] ??= []).push(rule);
   if (fanItems) setFanRuleOrder([...fanItems, rule]);
-  state.ruleId = rule.id; markDirty(); renderRules();
+  state.ruleId = rule.id; state.ruleExpanded = true; markDirty(); renderRules();
   $('rule-editor').querySelector('input')?.focus();
 }
 $('new-rule').addEventListener('click', newRule);
 document.querySelectorAll('[data-kind]').forEach((tab) => {
-  tab.addEventListener('click', () => { state.ruleKind = tab.dataset.kind; state.ruleId = null; renderRules(); });
+  tab.addEventListener('click', () => {
+    if (!canCloseRuleEditor()) return;
+    state.ruleKind = tab.dataset.kind; state.ruleId = null; state.ruleExpanded = false; renderRules();
+  });
   tab.addEventListener('keydown', (event) => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const tabs = [...document.querySelectorAll('[data-kind]')]; const index = tabs.indexOf(tab); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; tabs[next].click(); tabs[next].focus(); });
 });
+function canCloseRuleEditor() {
+  const invalid = [...$('rule-editor').querySelectorAll('input')].find((input) => !input.checkValidity());
+  if (!invalid) return true;
+  invalid.reportValidity();
+  notice('Correct the highlighted field before closing this rule, or discard your edits.', 'warning');
+  return false;
+}
+function ruleCardFacts(rule, current) {
+  const count = rule.sourceIds?.length || 0;
+  const inputs = count + ' selected ' + (rule.kind === 'presence' ? 'source' : 'sensor') + (count === 1 ? '' : 's');
+  const device = thermostats().find((entry) => entry.serial === rule.thermostatId);
+  const thermostat = device?.data.description || 'Select a thermostat';
+  const live = evidenceCurrent(current);
+  const report = current?.explanation;
+  const facts = [];
+  if (rule.kind === 'temperature') {
+    facts.push(thermostat + ' · ' + inputs + ' · ' + (rule.aggregation === 'single' ? 'Single sensor' : 'Equal average'));
+    facts.push(temperatureTargetMode(rule) === 'fixed' ? 'Fixed room target ' + formatTemp(rule.desiredTemperature) : 'Follow thermostat and schedule');
+    facts.push('Measured room ' + (live ? formatTemp(report.average) : 'unavailable') +
+      ' · Current room target ' + (state.live && Number.isFinite(current?.desiredTemperature) ? formatTemp(current.desiredTemperature) : 'unavailable'));
+  } else if (rule.kind === 'fan') {
+    const fan = normalizeFanRule(rule);
+    const availableSources = sources();
+    const names = (rule.targetIds || []).map((id) => availableSources.find((source) => matchesSource(source, id))?.name || 'Unavailable fan');
+    facts.push(names.length ? names.slice(0, 3).join(', ') + (names.length > 3 ? ' + ' + (names.length - 3) + ' more' : '') : 'No fans selected');
+    facts.push(fan.action === 'temperature' ? 'Run ' + (fan.thresholdInclusive ? 'at or above ' : 'above ') + formatTemp(fan.threshold) +
+      ' · Turn-off gap ' + formatDifference(fan.hysteresis ?? 1) : 'Run while ' + thermostat + ' is ' + fan.action);
+    facts.push((fan.speedMode === 'curve' ? 'Temperature-based speed · ' + fan.minimumSpeed + '–' + fan.maximumSpeed + '%' :
+      fan.speedMode === 'fixed' ? 'Fixed speed · ' + fan.fixedSpeed + '%' : 'Use last speed · on/off only') +
+      (fan.action === 'temperature' || fan.speedMode === 'curve' ? ' · ' + inputs : ''));
+    if (fan.action === 'temperature' || fan.speedMode === 'curve') facts.push('Measured room average ' + (live ? formatTemp(report.average) : 'unavailable'));
+  } else {
+    facts.push((rule.logic === 'all' ? 'All' : 'Any') + ' of ' + inputs + ' establish Home');
+    facts.push('Motion hold ' + (rule.holdMinutes ?? 10) + ' min · Away delay ' + (rule.awayDelayMinutes ?? 20) + ' min');
+    facts.push('Combined presence: ' + (!live || current?.available === false || typeof current?.home !== 'boolean' ? 'Unavailable' : current.home ? 'Home' : 'Away'));
+  }
+  if (rule.kind !== 'presence') facts.push(windowSummary(rule.window));
+  return facts;
+}
 function renderRuleStatuses() {
-  for (const node of document.querySelectorAll('[data-rule-status]')) {
-    const runtime = state.status?.automation?.rules?.find((entry) => entry.id === node.dataset.ruleStatus);
-    node.textContent = !state.live ? 'Status unavailable' : runtime ?
-      runtime.paused ? 'Paused' : runtime.phase?.replace(/^./, (letter) => letter.toUpperCase()) || 'Waiting' : 'Not running';
-    node.title = runtime?.reason || 'Save changes to apply this rule.';
+  for (const card of document.querySelectorAll('#rule-list > .rule-card')) {
+    const rule = rules().find((entry) => entry.id === card.dataset.ruleId); if (!rule) continue;
+    const engine = state.status?.automation;
+    const current = engine?.rules?.find((entry) => entry.id === rule.id);
+    const saved = state.envelope?.config?.rules?.[ruleKey[rule.kind]]?.find((entry) => entry.id === rule.id);
+    const changed = JSON.stringify(rule) !== JSON.stringify(saved);
+    const enabledChange = rule.enabled !== saved?.enabled;
+    const live = state.live && engine?.available && !engine.error && Boolean(current);
+    const status = card.querySelector('[data-rule-status]');
+    const paused = current?.paused || current?.fanOverrides?.length > 0;
+    status.textContent = enabledChange ? rule.enabled ? 'Enable pending save' : 'Disabled draft' : !rule.enabled ? 'Disabled' :
+      !live ? 'Status unavailable' : paused ? 'Paused' : current.phase?.replace(/^./, (letter) => letter.toUpperCase()) || 'Waiting';
+    status.className = 'status-pill ' + (changed || !live || paused ? 'warn' : current?.phase === 'active' && rule.enabled ? 'good' : 'neutral');
+    status.title = current?.reason || 'Save changes to apply this rule.';
+    const facts = card.querySelector('.rule-card-facts');
+    facts.replaceChildren(...ruleCardFacts(rule, current).map((text) => el('p', text)));
+    card.querySelector('.rule-card-reason').textContent = rule.enabled && live ? current.reason || '' : '';
+    const note = card.querySelector('.rule-card-note');
+    note.textContent = changed ? 'Unsaved changes · Save changes to apply.' : state.dirty ? 'Save or discard edits before using immediate controls.' : '';
+    const blocked = !live || state.dirty || state.saving || state.sensorSetupBusy || state.restarting || ruleCommands.has(rule.id);
+    for (const control of card.querySelectorAll('[data-rule-action]')) {
+      const action = control.dataset.ruleAction;
+      control.disabled = action === 'enable' ? state.saving || state.restarting : blocked;
+      if (action === 'enable') control.textContent = rule.enabled ? 'Disable' : 'Enable';
+      else {
+        control.hidden = !current?.enabled || (action === 'resume' ? !paused && !current.override :
+          action === 'pause' ? current.paused === true : rule.kind !== 'presence');
+        if (action === 'resume') control.textContent = ruleCommands.has(rule.id) ? 'Resuming…' : 'Resume';
+        if (action === 'pause') control.textContent = ruleCommands.has(rule.id) ? 'Pausing…' : 'Pause';
+      }
+      control.setAttribute('aria-label', control.textContent + ': ' + rule.name);
+      control.title = control.disabled && state.dirty ? 'Save or discard edits first.' : '';
+    }
   }
 }
 function renderRules() {
   cancelFanDrag();
-  if (!state.config) { empty($('rule-editor'), 'Configuration unavailable.', 'Refresh after the plugin has started.', 'rules'); return; }
+  const editor = $('rule-editor');
+  if (!state.config) { editor.hidden = false; empty(editor, 'Configuration unavailable.', 'Refresh after the plugin has started.', 'rules'); return; }
   document.querySelectorAll('[data-kind]').forEach((tab) => { const active = tab.dataset.kind === state.ruleKind; tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1; });
   document.querySelectorAll('[data-count]').forEach((node) => { node.textContent = rules(node.dataset.count).length; });
-  $('rule-list-title').textContent = { temperature: 'Temperature groups', presence: 'Presence rules', fan: 'Fan rules' }[state.ruleKind];
-  const isFan = state.ruleKind !== 'presence';
-  const items = isFan ? orderedFanRules() : rules(); if (!items.some((rule) => rule.id === state.ruleId)) state.ruleId = items[0]?.id || null;
-  $('rule-order-help').hidden = !isFan || !items.length;
+  $('rule-list-title').textContent = { temperature: 'Temperature rules', presence: 'Occupancy rules', fan: 'Room fan rules' }[state.ruleKind];
+  const ordered = state.ruleKind !== 'presence';
+  const items = ordered ? orderedFanRules() : rules();
+  if (!items.some((rule) => rule.id === state.ruleId)) { state.ruleId = null; state.ruleExpanded = false; }
+  $('rule-order-help').hidden = !ordered || !items.length;
   $('rule-order-status').textContent = '';
-  $('rule-list').classList.toggle('fan-rule-list', isFan);
+  $('rule-list').classList.toggle('fan-rule-list', ordered);
+  // Keep one editor element and move it inside the expanded card. Polling updates
+  // only summaries and runtime evidence, preserving in-progress edits and focus.
+  editor.remove(); editor.replaceChildren(); editor.hidden = true;
   $('rule-list').replaceChildren();
   for (const [index, rule] of items.entries()) {
-    const item = button('', () => { state.ruleId = rule.id; renderRules(); }, 'rule-item');
-    item.append(el('strong', rule.name), el('small', (rule.sourceIds?.length || 0) + ' inputs · ' + (rule.enabled ? 'Enabled' : 'Disabled')));
-    if (rule.kind !== 'presence') item.append(el('small', windowSummary(rule.window)));
-    const runtime = el('small'); runtime.dataset.ruleStatus = rule.id; item.append(runtime);
-    item.setAttribute('aria-pressed', String(rule.id === state.ruleId));
-    $('rule-list').append(isFan ? fanRuleRow(rule, index, items.length, item) : item);
+    const expanded = state.ruleExpanded && rule.id === state.ruleId;
+    const item = button('', () => {
+      if (!canCloseRuleEditor()) return;
+      state.ruleExpanded = !(state.ruleId === rule.id && state.ruleExpanded); state.ruleId = rule.id;
+      renderRules();
+      [...$('rule-list').querySelectorAll('.rule-item')].find((node) => node.dataset.ruleId === rule.id)?.focus({ preventScroll: true });
+    }, 'rule-item');
+    item.dataset.ruleId = rule.id;
+    item.append(el('strong', rule.name));
+    const status = el('span', undefined, 'status-pill'); status.dataset.ruleStatus = rule.id; item.append(status);
+    const affordance = el('span', expanded ? 'Collapse settings' : 'Edit rule', 'rule-expand-label'); affordance.append(icon('down')); item.append(affordance);
+    item.setAttribute('aria-expanded', String(expanded)); item.setAttribute('aria-pressed', String(expanded));
+    item.setAttribute('aria-controls', 'rule-editor');
+    const card = ordered ? fanRuleRow(rule, index, items.length, item) : el('article');
+    if (!ordered) card.append(item);
+    card.classList.add('rule-card'); card.dataset.ruleId = rule.id;
+    const details = el('div', undefined, 'rule-card-summary');
+    details.append(el('div', undefined, 'rule-card-facts'), el('p', undefined, 'rule-card-reason'), el('p', undefined, 'rule-card-note'));
+    const actions = el('div', undefined, 'rule-quick-actions'); actions.hidden = expanded;
+    for (const [action, label] of [['enable', 'Enable'], ['resume', 'Resume'], ['pause', 'Pause'],
+      ...(rule.kind === 'presence' ? [['home', 'Force Home · 1 hour'], ['away', 'Force Away · 1 hour']] : [])]) {
+      const control = button(label, () => {
+        if (action !== 'enable') return ruleCommand(rule.id, action);
+        rule.enabled = !rule.enabled; markDirty(); renderRuleStatuses();
+      }, 'button ' + (action === 'resume' ? 'primary' : 'secondary'));
+      control.dataset.ruleAction = action; actions.append(control);
+    }
+    details.append(actions); card.append(details); $('rule-list').append(card);
+    if (expanded) { editor.hidden = false; card.append(editor); }
   }
+  if (editor.hidden) $('rule-list').after(editor);
   if (!items.length) {
     $('rule-list').append(el('p', 'No rules yet. Add one to get started.', 'small-note'));
-    const details = { temperature: ['Comfort starts with the right room.', 'Select Nest and Homebridge temperature sensors to plan a room-based temperature group.', 'thermometer'], presence: ['Home is more than one signal.', 'Bring motion and occupancy sensors together to explore a Home/Away rule.', 'home'], fan: ['Put room fans in the picture.', 'Choose accessible Homebridge ceiling or room fans and plan when they would run.', 'fan'] }[state.ruleKind];
-    empty($('rule-editor'), ...details, button('Create ' + (state.ruleKind === 'temperature' ? 'temperature group' : state.ruleKind === 'presence' ? 'presence rule' : 'fan rule'), newRule, 'button primary')); return;
-  }
-  renderRuleEditor();
+    editor.hidden = false;
+    empty(editor, 'Create your first rule', 'Choose inputs and conditions, then enable and save the rule when ready.',
+      state.ruleKind === 'fan' ? 'fan' : state.ruleKind === 'presence' ? 'home' : 'thermometer', button('Create rule', newRule, 'button primary'));
+  } else if (state.ruleExpanded) renderRuleEditor();
   renderRuleStatuses();
 }
 function editorSection(host, number, title, description) {
@@ -1815,9 +1936,9 @@ function renderRuleEditor() {
   const rule = selectedRule(); if (!rule) return;
   rulePickers = [];
   const host = $('rule-editor'); host.replaceChildren();
-  const head = el('div', undefined, 'editor-header'); head.append(el('h3', { temperature: 'A temperature group', presence: 'A sense of home', fan: 'Air, when you want it' }[rule.kind]), el('span', rule.enabled ? 'Execution enabled' : 'Disabled draft', 'draft-chip')); host.append(head);
+  const head = el('div', undefined, 'editor-header'); head.append(el('h3', rule.name), el('span', rule.enabled ? 'Execution enabled' : 'Disabled draft', 'draft-chip')); host.append(head);
   ruleInputField(host, 'Rule name', rule.name, (value) => {
-    rule.name = value; const active = $('rule-list').querySelector('[aria-pressed="true"] strong'); if (active) active.textContent = value;
+    rule.name = value; head.querySelector('h3').textContent = value; const active = $('rule-list').querySelector('[aria-pressed="true"] strong'); if (active) active.textContent = value;
     const row = active?.closest('.fan-rule-row');
     if (row) {
       const position = orderedFanRules().findIndex((entry) => entry.id === rule.id) + 1;
@@ -2036,7 +2157,7 @@ async function ruleCommand(id, action) {
     await sensorSetupAction(id, 'prepareSensors', current.sensorSetup);
     return;
   }
-  ruleCommands.add(id); renderAutomationOverview();
+  ruleCommands.add(id); renderRuleStatuses(); renderAutomationOverview();
   try { state.status.automation = await api('/rules/command', { method: 'POST', body: { id, action, ...(['home', 'away'].includes(action) ? { minutes: 60 } : {}) } }); }
   catch (error) { notice(error.message, 'danger'); }
   finally { ruleCommands.delete(id); renderRuleStatuses(); renderRulePreview(); renderThermostats(); }
@@ -2217,6 +2338,7 @@ function renderFanCurve(rule) {
   if (rule.action === 'temperature') host.append(el('p', (rule.thresholdInclusive ? 'Run at or above ' : 'Run above ') + formatTemp(rule.threshold) + '; release at ' + formatTemp(rule.threshold - rule.hysteresis) + ' or below. The preview does not run hysteresis timers.', 'small-note'));
 }
 function renderRulePreview() {
+  renderRuleStatuses();
   const host = $('rule-preview'); const rule = selectedRule(); if (!host || !rule) return;
   renderRuleRuntime(rule);
   renderFanCurve(rule);

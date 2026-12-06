@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebDashboard } from '../../src/web-dashboard.js';
 import { ClimateAutomation } from '../../src/climate-automation.js';
 import { fanState, speedCapabilities } from '../../homebridge-ui/public/fan-speed.js';
-import { navigate } from './dashboard-navigation.mjs';
+import { openFirstRule, openRule, navigate } from './dashboard-navigation.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -54,6 +54,7 @@ try {
   await page.getByLabel('Username').fill('admin'); await page.getByLabel('Password', { exact: true }).fill('fixture-password');
   await page.getByRole('button', { name: /Sign in/ }).click();
   await page.getByRole('tab', { name: /Room fans/ }).click();
+  await openFirstRule(page);
   await page.locator('.pick-source').filter({ hasText: 'Living room fan' }).getByText('Speed control', { exact: false }).waitFor();
   assert.equal(await page.getByLabel('Run condition', { exact: true }).inputValue(), 'temperature');
   assert.equal(await page.getByLabel('Fan speed', { exact: true }).inputValue(), 'curve');
@@ -141,9 +142,9 @@ try {
   const drag = async (name, target, after = false, cancel = false) => {
     await page.locator('#rule-list').evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
     const handle = await row(name).locator('.rule-drag-handle').boundingBox();
-    const destination = await row(target).boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
     await page.mouse.down();
+    const destination = await row(target).boundingBox();
     await page.mouse.move(destination.x + 40, destination.y + (after ? destination.height - 2 : 2), { steps: 12 });
     if (cancel) await page.keyboard.press('Escape');
     else assert.equal(await page.locator('.drop-before, .drop-after').count(), 1, 'Drag shows a drop indicator');
@@ -185,8 +186,9 @@ try {
   await engine.tick(); assert.equal(commands.length, manualCommands, 'Saving priority changes preserves manual overrides');
   await page.reload();
   await page.getByRole('tab', { name: /Room fans/ }).click();
+  await openFirstRule(page);
   assert.deepEqual(await names(), ['Cooling circulation', 'Living room comfort', 'Night breeze']);
-  await row('Living room comfort').locator('.rule-item').click();
+  await openRule(row('Living room comfort').locator('.rule-item'));
   await page.getByRole('button', { name: 'Resume automatic control', exact: true }).click();
   await engine.tick();
   assert.equal(engine.fanWinners.get('fan'), (await saved())[0].id, 'Saved top matching rule wins for a shared fan');
@@ -207,7 +209,8 @@ try {
   assert.deepEqual((await server.config.snapshot()).config.rules, beforeUnits);
   await page.getByRole('link', { name: 'Climate rules', exact: true }).click();
   await page.getByRole('tab', { name: /Room fans/ }).click();
-  await page.locator('.rule-item').filter({ hasText: 'Living room comfort' }).click();
+  await openFirstRule(page);
+  await openRule(page.locator('.rule-item').filter({ hasText: 'Living room comfort' }));
   assert.ok(Math.abs(Number(await page.getByLabel('Comfort target (°C)', { exact: true }).inputValue()) - (72 - 32) / 1.8) < 1e-6);
   await page.locator('.pick-source').filter({ hasText: 'Fixed speed fan' }).getByRole('checkbox').check();
   assert.match(await page.locator('#rule-preview').innerText(), /Speed control needs attention/);
@@ -228,6 +231,7 @@ try {
   }
   await server.config.save({ revision: legacy.revision, config: legacy.config });
   await page.reload(); await page.getByRole('tab', { name: /Room fans/ }).click();
+  await openFirstRule(page);
   assert.deepEqual(await names(), ['Cooling circulation', 'Living room comfort', 'Night breeze']);
   assert.equal((await saved()).find((entry) => entry.name === 'Cooling circulation').priority, 90);
   assert.equal(await page.locator('#save-bar').isHidden(), true, 'Viewing legacy order does not rewrite priorities');
@@ -235,17 +239,17 @@ try {
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
   await page.locator('#rule-list').evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
   const touchStart = await row('Night breeze').locator('.rule-drag-handle').boundingBox();
-  const touchEnd = await row('Cooling circulation').boundingBox();
   const touchX = touchStart.x + touchStart.width / 2;
   const touchY = touchStart.y + touchStart.height / 2;
   assert.equal(await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest('.rule-drag-handle')), { x: touchX, y: touchY }), true, 'Touch starts on a visible drag handle');
   await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: touchX, y: touchStart.y + touchStart.height / 2 }] });
+  const touchEnd = await row('Cooling circulation').boundingBox();
   await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: touchX, y: touchEnd.y + 2 }] });
   await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   assert.deepEqual(await names(), ['Night breeze', 'Cooling circulation', 'Living room comfort'], 'Touch drag puts Night breeze first');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await save();
-  await row('Night breeze').locator('.rule-item').click();
+  await openRule(row('Night breeze').locator('.rule-item'));
   await page.getByRole('button', { name: 'Delete rule', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete rule', exact: true }).click();
   await save();
@@ -303,8 +307,10 @@ try {
   await page.getByRole('button', { name: 'Discover sources', exact: true }).click();
   await page.waitForFunction(() => !document.getElementById('refresh-sources').disabled);
   await navigate(page, 'Climate rules');
+  await openFirstRule(page);
   await page.getByRole('tab', { name: /Room fans/ }).click();
-  await row('Living room comfort').locator('.rule-item').click();
+  await openFirstRule(page);
+  await openRule(row('Living room comfort').locator('.rule-item'));
   const curveLabels = () => page.locator('#fan-curve tbody tr td:first-child').allTextContents();
   assert.deepEqual(await curveLabels(), ['Speed 1', 'Speed 2', 'Speed 3', 'Speed 4']);
   assert.match(await page.locator('#fan-curve tbody tr').first().innerText(), /14–21%.*14%/s);
@@ -318,8 +324,10 @@ try {
   await navigate(page, 'Settings');
   await page.getByLabel('Temperature units', { exact: false }).selectOption('F');
   await navigate(page, 'Climate rules');
+  await openFirstRule(page);
   await page.getByRole('tab', { name: /Room fans/ }).click();
-  await row('Living room comfort').locator('.rule-item').click();
+  await openFirstRule(page);
+  await openRule(row('Living room comfort').locator('.rule-item'));
   assert.match(await page.locator('.fan-curve-percentage-summary').innerText(), /starts rising above 74.0°F and reaches 60% at 78.0°F/);
   assert.match(await page.locator('.fan-curve-step-summary').innerText(), /Speed 1 → Speed 2 above approximately 75.39°F/);
   assert.match(await page.locator('#fan-curve tbody tr').first().innerText(), /1–21%.*75.39°F.*11%/s);
@@ -356,7 +364,8 @@ try {
   manyRule.minimumSpeed = 1; manyRule.maximumSpeed = 100;
   await server.config.save({ revision: many.revision, config: many.config });
   await page.reload(); await page.getByRole('tab', { name: /Room fans/ }).click();
-  await row('Living room comfort').locator('.rule-item').click();
+  await openFirstRule(page);
+  await openRule(row('Living room comfort').locator('.rule-item'));
   assert.equal((await curveLabels()).length, 10);
   assert.equal((await curveLabels())[0], 'Setting 1');
   assert.equal((await curveLabels()).at(-1), 'Setting 20');
@@ -365,5 +374,6 @@ try {
 } finally {
   await browser?.close(); await engine?.stop(); await server.stop(); await fs.rm(storage, { recursive: true, force: true });
 }
+
 
 

@@ -77,3 +77,13 @@ export async function checkCompactNavigation(page, output, label) {
   assert.equal(await panel.isVisible(), false);
 }
 
+
+
+// Editor-focused scenarios explicitly open a saved rule; card scenarios test the collapsed default.
+export async function openFirstRule(page) {
+  const rule = page.locator('#rule-list .rule-item').first();
+  if (await rule.count() && await rule.getAttribute('aria-expanded') !== 'true') await rule.click();
+}
+export async function openRule(item) {
+  if (await item.getAttribute('aria-expanded') !== 'true') await item.click();
+}

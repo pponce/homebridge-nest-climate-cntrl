@@ -1,7 +1,7 @@
 // Exercise the shared editor through both application hosts using fixture data only.
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { navigate } from './dashboard-navigation.mjs';
+import { openFirstRule, navigate } from './dashboard-navigation.mjs';
 
 export async function checkRuleWindows(page, output, prefix, getConfig) {
   await navigate(page, 'Settings');
@@ -12,8 +12,10 @@ export async function checkRuleWindows(page, output, prefix, getConfig) {
   await page.waitForFunction(() => document.getElementById('save-bar').hidden);
   assert.equal(getConfig().timeZone, 'America/Los_Angeles');
   await navigate(page, 'Climate rules');
+    await openFirstRule(page);
   for (const [kind, key] of [['temperature', 'temperature'], ['fan', 'fans']]) {
     await page.locator('[data-kind="' + kind + '"]').click();
+    await openFirstRule(page);
     assert.equal(await page.getByLabel('When to run', { exact: true }).inputValue(), 'always');
     await page.getByLabel('When to run', { exact: true }).selectOption('scheduled');
     await page.getByRole('button', { name: 'Weekdays', exact: true }).click();
@@ -92,4 +94,5 @@ export async function checkRuleWindows(page, output, prefix, getConfig) {
   await page.waitForFunction(() => document.getElementById('save-bar').hidden);
   assert.equal(getConfig().timeZone, 'system');
 }
+
 

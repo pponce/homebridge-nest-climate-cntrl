@@ -1,3 +1,4 @@
+import { checkRuleCards } from './dashboard-rule-cards.mjs';
 import { WebDashboardConfig } from '../../src/web-dashboard-config.js';
 import { checkRuleExplanations } from './dashboard-rule-explanations.mjs';
 import { checkRuleWindows } from './dashboard-rule-windows.mjs';
@@ -10,7 +11,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { checkSourceRefresh } from './dashboard-source-refresh.mjs';
 import { checkEcoFeedback } from './dashboard-eco-feedback.mjs';
-import { navigate, checkCompactNavigation } from './dashboard-navigation.mjs';
+import { openFirstRule, navigate, checkCompactNavigation } from './dashboard-navigation.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -209,6 +210,7 @@ try {
   await page.getByRole('heading', { name: 'Your thermostats', exact: true }).waitFor();
   assert.equal(await page.locator('#session-screen').isVisible(), false);
   await checkRuleExplanations(page, output, 'embedded');
+  await checkRuleCards(page, output, 'embedded');
   assert.deepEqual(nestedHtmlRequests, []);
   await checkCompactNavigation(page, output, 'embedded-desktop');
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -263,6 +265,7 @@ try {
   await page.reload();
   await page.getByRole('heading', { name: 'Your thermostats', exact: true }).waitFor();
   await navigate(page, 'Climate rules');
+  await openFirstRule(page);
   await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).check();
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#save-bar').hidden);
@@ -299,8 +302,10 @@ try {
   feedbackFixture = null;
   await page.locator('#refresh-status').click();
   await page.locator('[data-kind="fan"]').click();
+  await openFirstRule(page);
   await page.getByText('Set rule priority', { exact: false }).waitFor();
   await page.locator('[data-kind="presence"]').click();
+  await openFirstRule(page);
   await page.getByRole('switch', { name: 'Enable automatic execution', exact: false }).waitFor();
   await checkRuleWindows(page, output, 'embedded', () => config);
   await navigate(page, 'Accounts & web access');
@@ -402,5 +407,6 @@ try {
 } finally {
   await browser?.close(); await new Promise((resolve) => server.close(resolve));
 }
+
 
 

@@ -1,4 +1,15 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.17
+
+**Manage climate rules from compact, expandable cards.**
+
+- Temperature, room-fan and occupancy rules appear as separate cards, collapsed by default. Each card shows its saved rule name, execution status and useful configuration and live-reading summaries.
+- Expand a card to edit its settings in place. The editor heading uses the rule name. New rules open for setup, and polling preserves open settings and edits.
+- Temperature summaries identify the thermostat, selected sensors, target mode, measured room temperature and current room target. Fan summaries show selected fans, run thresholds or HVAC conditions, speed mode, sensor average and run window. Occupancy summaries show input logic, motion hold, Away delay and combined presence.
+- Enable or disable a rule from its collapsed card, then use **Save changes** to apply it. **Pause** and **Resume** act immediately on saved, available rules. Occupancy cards also offer one-hour Home/Away overrides.
+- Unsaved changes and unavailable automation disable immediate controls. Cards clearly identify changes awaiting Save and show the current execution reason.
+- Temperature and fan rules retain drag, keyboard and move-button priority ordering. The same card layout works in the standalone dashboard and Homebridge settings.
+
 ## v0.6.16
 
 **See the temperatures driving room control and the fan rule’s off range at a glance.**

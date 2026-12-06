@@ -724,3 +724,34 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 
 .schedule-response textarea { width: 100%; box-sizing: border-box; font-family: monospace; resize: vertical; }
 
+
+/* Expand a rule in place while keeping every saved rule easy to scan. */
+.rule-workbench { display: block; }
+.rule-collection { padding: 0; background: transparent; border: 0; box-shadow: none; }
+.rule-collection > .section-heading { margin: 0 0 14px; padding: 0; }
+.rule-collection > .section-heading h3 { font-size: 18px; }
+#rule-list, #rule-list.fan-rule-list { display: flex; flex-direction: column; gap: 14px; overflow: visible; }
+.rule-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.rule-card .rule-item { display: block; min-width: 0; max-width: none; width: 100%; margin: 0; padding: 16px; border: 0; border-radius: 0; }
+.rule-card .rule-item strong { font-size: 16px; margin-bottom: 9px; }
+.rule-card .rule-item .status-pill { display: inline-block; }
+.rule-expand-label { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-size: 11px; color: var(--muted); }
+.rule-expand-label .icon { width: 14px; height: 14px; }
+.rule-item[aria-expanded="true"] .rule-expand-label .icon { transform: rotate(180deg); }
+.rule-card-summary, .rule-card > .rule-editor { grid-column: 1 / -1; }
+.rule-card-summary { padding: 0 16px 16px; }
+.rule-card-facts { display: grid; gap: 5px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.rule-card-facts p, .rule-card-reason, .rule-card-note { margin: 0; overflow-wrap: anywhere; }
+.rule-card-reason { margin-top: 8px; font-size: 12px; line-height: 1.5; }
+.rule-card-note { margin-top: 8px; color: var(--orange); font-size: 12px; }
+.rule-card-note:empty, .rule-card-reason:empty { display: none; }
+.rule-quick-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.rule-quick-actions[hidden] { display: none; }
+.rule-quick-actions .button { min-height: 44px; }
+.rule-card > .rule-editor { border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 22px; }
+.rule-card .rule-drag-handle, .rule-card .rule-move-buttons { align-self: start; margin-top: 14px; }
+.rule-card .rule-drag-handle { min-height: 44px; }
+@media (max-width: 600px) {
+  .rule-card > .rule-editor { padding: 16px; }
+  .rule-expand-label { display: flex; margin: 9px 0 0; }
+}
