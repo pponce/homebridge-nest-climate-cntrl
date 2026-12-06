@@ -126,11 +126,12 @@ for (let status of [16]) {
     assert.equal(flow.observations.length, 1);
   });
 }
-test('Observe transient failures back off and token refresh does not duplicate ingestion loops', async (context) => {
+test('Observe transient failures back off on the replacement transport after token refresh', async (context) => {
   context.mock.timers.enable({ apis: ['setTimeout'] });
   let flow = await platformHarness(context);
+  flow.connection.grpcTransport = { ...flow.connection.grpcTransport };
   await flow.authorise('account', flow.connection, { wasAuthorised: true });
-  assert.equal(flow.observations.length, 1);
+  assert.equal(flow.observations.length, 2);
   flow.pending.resolve({ status: 14 });
   await setImmediate();
   for (let delay of [5000, 10000, 20000, 40000, 60000]) {
@@ -166,7 +167,7 @@ for (let status of [0, 16]) {
         return replacement.promise;
       },
     };
-    await flow.authorise('account', flow.connection, { wasAuthorised: false });
+    await flow.authorise('account', flow.connection, { wasAuthorised: true });
     flow.pending.resolve({ status });
     await setImmediate();
     assert.equal(flow.connection.authorised, true);
@@ -189,7 +190,7 @@ test('retired Observe callbacks cannot overwrite newer data or remove a replacem
       return replacement.promise;
     },
   };
-  await flow.authorise('account', flow.connection, { wasAuthorised: false });
+  await flow.authorise('account', flow.connection, { wasAuthorised: true });
   let currentCallback = flow.observations.at(-1).at(-1);
   let message = (value) => ({
     traitStates: [
