@@ -307,7 +307,6 @@ try {
   await page.getByRole('button', { name: 'Discover sources', exact: true }).click();
   await page.waitForFunction(() => !document.getElementById('refresh-sources').disabled);
   await navigate(page, 'Climate rules');
-  await openFirstRule(page);
   await page.getByRole('tab', { name: /Room fans/ }).click();
   await openFirstRule(page);
   await openRule(row('Living room comfort').locator('.rule-item'));
@@ -324,7 +323,6 @@ try {
   await navigate(page, 'Settings');
   await page.getByLabel('Temperature units', { exact: false }).selectOption('F');
   await navigate(page, 'Climate rules');
-  await openFirstRule(page);
   await page.getByRole('tab', { name: /Room fans/ }).click();
   await openFirstRule(page);
   await openRule(row('Living room comfort').locator('.rule-item'));
