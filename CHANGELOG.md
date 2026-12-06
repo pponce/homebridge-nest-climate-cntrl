@@ -1,4 +1,15 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.16
+
+**See the temperatures driving room control and the fan rule’s off range at a glance.**
+
+- Overview thermostat cards label **Nest temperature** separately from **Control sensor average**, with the selected sensor count and active rule name. Single-sensor rules show **Control sensor temperature**.
+- Collapsed climate-rule summaries show the measured control temperature and **Desired room target**. The physical Nest target remains separately identified.
+- Temperature-based fan graphs include a dashed **Off · 0%** segment where the run condition is off. The rule dot and reported-state ring align at zero when the fan also reports Off.
+- Fan graphs honor the start threshold and turn-off gap. Within that gap, the curve follows the rule’s retained run state. Heating/cooling-triggered rules show zero while their HVAC condition is clear.
+- Actual fan feedback remains separate from rule demand so manual holds, other rules, restored settings and pending commands stay visible. Missing or stale selected sensor readings are shown as unavailable.
+- The same displays are available in the standalone dashboard and Homebridge settings. These changes do not alter temperature-control calculations or fan commands.
+
 ## v0.6.15
 
 **Keep Nest status connected through account credential refreshes.**
@@ -774,6 +785,7 @@ Apologies for this change, as I can understand what an inconvience and frustrati
 
 - Inital re-coding from Nest_accfactory code base. These projects will now share a common code base
 - Camera/Doorbell support currently removed will re-worked
+
 
 
 

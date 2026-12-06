@@ -3,7 +3,7 @@
     "name": "homebridge-nest-climate-cntrl",
     "displayName": "Nest Climate Cntrl",
     "type": "module",
-    "version": "0.6.15",
+    "version": "0.6.16",
     "description": "Nest thermostat, room sensor and Heat Link controls with a live Homebridge climate dashboard",
     "author": "pponce",
     "license": "Apache-2.0",
@@ -87,5 +87,6 @@
         "n0rt0nthec4t and the Nest Accfactory contributors"
     ]
 }
+
 
 

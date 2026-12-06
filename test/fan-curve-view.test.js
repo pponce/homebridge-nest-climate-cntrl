@@ -108,7 +108,9 @@ test('temperature-gated curves show zero below the start threshold and preserve 
         return temperature >= start && temperature <= end && before === expected && (start < end || speed === expected);
       });
       assert.ok(onCurve, 'Rule marker must lie on its plotted step at ' + temperature + ' with prior demand ' + previousDemand);
-      if (!plan.demand) assert.equal(view.reported, view.current, 'Off ring and rule dot share the zero row');
+      if (!plan.demand) {
+        assert.equal(view.reported, view.current, 'Off ring and rule dot share the zero row');
+      }
     }
   }
 });
