@@ -89,7 +89,7 @@ NODE
   nest_publish_release() {
     case "${1:-}" in ''|--github-release) ;; *) printf '%s\n' 'Supported option: --github-release'; return 1 ;; esac
     local project="$HOME/devProjects/homebridge-nest-climate-cntrl"
-    local package='homebridge-nest-climate-cntrl' version='0.6.14'
+    local package='homebridge-nest-climate-cntrl' version='0.6.15'
     local release_dir="$project/maintenance/releases/v$version"
     local asset origin branch worktree_status ignored tool attempt tag_value
     for tool in git curl node npm tar sha256sum; do
@@ -108,7 +108,7 @@ NODE
         git -C "$project" remote set-url origin "git@github.com:pponce/$package.git" || return 1 ;;
       *) printf '%s\n' 'Unexpected origin. Review the checkout before publishing.'; return 1 ;;
     esac
-    for ignored in /maintenance/releases/ /maintenance/migration/ /maintenance/artifacts/; do
+    for ignored in /maintenance/releases/ /maintenance/migration/ /maintenance/artifacts/ /maintenance/diagnostics/; do
       if ! git -C "$project" check-ignore -q --no-index "${ignored#/}private-file"; then
         printf '\n%s\n' "$ignored" >> "$project/.git/info/exclude" || return 1
       fi
@@ -220,7 +220,7 @@ NODE
     node - "$nest_publish_report" "$nest_publish_result" "$nest_publish_head" <<'NODE'
 const fs = require('node:fs');
 fs.writeFileSync(process.argv[2], JSON.stringify({
-  generatedAt: new Date().toISOString(), package: 'homebridge-nest-climate-cntrl', version: '0.6.14',
+  generatedAt: new Date().toISOString(), package: 'homebridge-nest-climate-cntrl', version: '0.6.15',
   result: ({ 0: 'verified', 2: 'pending_verification' })[process.argv[3]] || 'failed',
   checkoutCommit: process.argv[4], homebridgeChanged: false,
 }, null, 2) + '\n', { mode: 0o600 });

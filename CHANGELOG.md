@@ -1,4 +1,13 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.15
+
+**Keep Nest status connected through account credential refreshes.**
+
+- Start a fresh Google status stream whenever account authentication replaces its connection. Thermostat readings, reported targets and heating state continue updating in the dashboard and Apple Home after routine token renewal.
+- Cancel a pending reconnect from the retired stream and retain the existing Nest REST subscription. Late responses or completion from a retired Google stream cannot overwrite the replacement's state.
+- Temperature rules can receive target confirmation and finish feedback recovery through the replacement stream. Accepted temperature commands are not resent as part of recovery.
+- Regression coverage exercises account renewal with both an active stream and a stream awaiting reconnect, fresh target delivery, stale callback rejection, and duplicate-subscription prevention. Physical-device validation remains separate from automated tests.
+
 ## v0.6.14
 
 **Direct thermostat controls and immediate return to fan automation.**

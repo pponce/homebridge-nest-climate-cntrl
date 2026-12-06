@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { importSource } from './helpers/import-source.js';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { URL } from 'node:url';
 import test from 'node:test';
@@ -18,7 +19,12 @@ let { network } = await import(networkModule);
 let grpcModule =
   'data:text/javascript,' +
   encodeURIComponent(
-    'export default class Transport { constructor(options) { this.options = options; } release() { this.released = true; } }',
+    'export default class Transport {' +
+      ' constructor(options) { this.options = options; this.observations = []; }' +
+      ' observe(...args) { this.receive = args[4]; const done = Promise.withResolvers();' +
+      ' this.observations.push(done); return done.promise; }' +
+      ' release() { this.released = true; for (const done of this.observations) done.resolve({status: 0}); }' +
+    '}',
   );
 // Forward named timer imports to the per-test Node timer mocks.
 let timerModule =
@@ -47,6 +53,68 @@ let { default: Connections } = await importSource(location, source);
 let account = { name: 'Test', type: 'nest', access_token: 'access-token' };
 let session = { access_token: 'session-token', userid: 'user', urls: { transport_url: 'https://transport.example' } };
 let response = (value) => ({ json: async () => value });
+
+const platformSource = await readFile(new URL('../src/system.js', import.meta.url), 'utf8');
+const authMethod = platformSource.slice(
+  platformSource.indexOf('  #createConnections() {'), platformSource.indexOf('  async #subscribeNestAPI('),
+);
+const observeMethod = platformSource.slice(
+  platformSource.indexOf('  async #observeGoogleAPI(uuid) {'), platformSource.indexOf('  async #processData('),
+);
+// Run the real auth manager and platform ingestion lifecycle together; only network I/O is replaced.
+const createRefreshHost = new Function('Connections', 'config', 'path', 'setTimeout', 'clearTimeout',
+  'const __dirname = "."; const getProtoTypes = () => [{fullName: ".nest.trait.Fixture"}];' +
+  'const DATA_SOURCE = {GOOGLE: "google"}; const GrpcTransport = {STATUS: {UNAUTHENTICATED: 16}};' +
+  platformSource.match(/^const API_STREAM_.*$/gm).join('\n') + '\n' +
+  'return new class {' +
+    '#connections; #rawData = {}; #trackedDevices = new Map(); config = config; nestStarts = 0; readings = [];' +
+    'init() { this.#connections = this.#createConnections(); return this.#connections; }' +
+    'async #subscribeNestAPI() { this.nestStarts++; }' +
+    'async #processData() { this.readings.push(this.#rawData.DEVICE_TEST.value.target_temperature_settings.target); }' +
+    authMethod + observeMethod +
+  '}',
+);
+
+for (const closedBeforeRefresh of [false, true]) {
+  test('token refresh restores target feedback; previous stream closed=' + closedBeforeRefresh, async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const host = createRefreshHost(Connections, { accounts: [account], options: { useGoogleAPI: true } }, path, setTimeout, clearTimeout);
+    const manager = host.init();
+    context.after(() => manager.shutdown());
+    const [uuid, connection] = manager.entries().next().value;
+    context.mock.method(network, 'request', async () => response(session));
+    const reading = (target) => ({ traitStates: [{ traitId: {resourceId: 'DEVICE_TEST', traitLabel: 'target_temperature_settings'},
+      stateTypes: ['CONFIRMED'], patch: {values: {target}} }] });
+    await manager.connect(uuid);
+    const old = connection.grpcTransport;
+    assert.equal(old.observations.length, 1);
+    await old.receive(reading(19.5));
+    assert.equal(connection.climateObserving, true);
+    const generation = connection.observeGeneration;
+    if (closedBeforeRefresh) {
+      old.observations[0].resolve({status: 0});
+      await setImmediate();
+      assert.equal(connection.climateObserving, false);
+    }
+    await manager.connect(uuid);
+    const replacement = connection.grpcTransport;
+    assert.notEqual(replacement, old);
+    assert.equal(old.released, true);
+    assert.equal(replacement.observations.length, 1, 'New credentials must have a new Observe stream');
+    assert.equal(connection.climateObserving, false, 'Cached state is unavailable until the replacement observes a response');
+    assert.equal(connection.observeGeneration, generation + 1);
+    await replacement.receive(reading(22.2222222222));
+    assert.equal(connection.climateObserving, true);
+    await old.receive(reading(19.5));
+    await setImmediate();
+    assert.equal(connection.climateObserving, true, 'Retired stream completion cannot invalidate the replacement');
+    assert.deepEqual(host.readings, [19.5, 22.2222222222]);
+    context.mock.timers.tick(1000);
+    await setImmediate();
+    assert.equal(replacement.observations.length, 1, 'The retired reconnect timer must not create a duplicate stream');
+    assert.equal(host.nestStarts, 1, 'The independent Nest REST loop stays running');
+  });
+}
 
 test('legacy Google token refresh establishes and renews the existing connection without cookies', async (t) => {
   let { manager, uuid, connection } = setup(t, [{

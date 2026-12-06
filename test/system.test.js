@@ -31,11 +31,11 @@ let createAuthHost = new Function(
     '};',
 );
 
-test('account authorisation starts ingestion once and refresh preserves active loops', async () => {
+test('account authorisation restarts Google observation after refresh without duplicating Nest subscription', async () => {
   const host = createAuthHost(new Map(), {}, {}, DEVICE_TYPE);
   await host.callback()('account-A', {}, { wasAuthorised: false });
   await host.callback()('account-A', {}, { wasAuthorised: true });
-  assert.deepEqual(host.starts, [['nest', 'account-A'], ['google', 'account-A']]);
+  assert.deepEqual(host.starts, [['nest', 'account-A'], ['google', 'account-A'], ['google', 'account-A']]);
 });
 
 let processDataBegin = source.indexOf('  async #processData(uuid, changedData = undefined) {');

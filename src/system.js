@@ -341,8 +341,7 @@ export default class NestAccfactory {
     return Connections.fromConfig(this.config, {
       log: this.log,
       onAuthorised: async (uuid, connection, details = {}) => {
-        // Initial authorisation/re-authorisation should start ingestion loops.
-        // Token refreshes keep existing loops running.
+        // Nest REST requests use the live account credentials and keep their existing loop.
         if (details?.wasAuthorised !== true) {
           this.#subscribeNestAPI(uuid).catch((error) => {
             this?.log?.debug?.(
@@ -351,14 +350,18 @@ export default class NestAccfactory {
               typeof error?.message === 'string' ? error.message : String(error),
             );
           });
-          this.#observeGoogleAPI(uuid).catch((error) => {
-            this?.log?.debug?.(
-              'Unable to start Google API observe for connection "%s": %s',
-              connection?.name,
-              typeof error?.message === 'string' ? error.message : String(error),
-            );
-          });
         }
+        // Every successful authorisation replaces the gRPC transport. Its Observe
+        // stream must start here; retired streams cannot restart the replacement.
+        clearTimeout(connection.observeTimer);
+        connection.observeTimer = undefined;
+        this.#observeGoogleAPI(uuid).catch((error) => {
+          this?.log?.debug?.(
+            'Unable to start Google API observe for connection "%s": %s',
+            connection?.name,
+            typeof error?.message === 'string' ? error.message : String(error),
+          );
+        });
       },
     });
   }
