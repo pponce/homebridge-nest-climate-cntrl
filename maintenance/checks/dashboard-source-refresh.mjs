@@ -1,5 +1,6 @@
 // Browser regression fixtures use only mocked climate APIs and a controllable clock.
 import assert from 'node:assert/strict';
+import { openFirstRule } from './dashboard-navigation.mjs';
 
 export async function checkSourceRefresh(browser, base) {
   const page = await browser.newPage();
@@ -55,6 +56,7 @@ export async function checkSourceRefresh(browser, base) {
   const idle = async () => page.waitForFunction(() => !document.getElementById('refresh-status').disabled && !document.getElementById('refresh-sources').disabled);
   try {
     await page.goto(base + '/#rules');
+    await openFirstRule(page);
     await waitReading('20.0°C');
     await idle();
     const target = page.getByRole('spinbutton', { name: 'Fixed room temperature (°C)', exact: true });
@@ -132,4 +134,5 @@ export async function checkSourceRefresh(browser, base) {
     console.log('PASS source refresh: four polling cycles, draft and focus preservation, source failure/recovery, hidden-tab pause/resume, manual refresh, request deduplication, no writes and logout');
   } finally { await page.close(); }
 }
+
 

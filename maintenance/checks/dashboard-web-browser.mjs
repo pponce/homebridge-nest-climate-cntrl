@@ -238,6 +238,7 @@ try {
   await page.getByLabel('Rule name', { exact: true }).click(); await tooltip.waitFor({ state: 'hidden' });
   const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true, colorScheme: 'dark' });
   await phone.goto(base + '/#rules');
+  await openFirstRule(phone);
   const phoneHelp = phone.getByRole('button', { name: 'Help for Room target mode', exact: true });
   await phoneHelp.tap(); await phone.getByRole('tooltip').waitFor();
   const tipBounds = await phone.getByRole('tooltip').boundingBox();
@@ -469,6 +470,7 @@ try {
       assert.ok(firstControl.y + firstControl.height <= page.viewportSize().height, 'First thermostat controls must be visible without scrolling on a phone');
     }
     if (pageName === 'rules') {
+      await openFirstRule(page);
       await page.getByLabel('Rule name', { exact: true }).fill('Cooler evenings upstairs');
       await page.setViewportSize({ width: 1440, height: 1000 });
       assert.equal(await page.getByLabel('Rule name', { exact: true }).inputValue(), 'Cooler evenings upstairs');
