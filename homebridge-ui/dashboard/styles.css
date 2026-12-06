@@ -751,6 +751,8 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 .rule-card > .rule-editor { border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 22px; }
 .rule-card .rule-drag-handle, .rule-card .rule-move-buttons { align-self: start; margin-top: 14px; }
 .rule-card .rule-drag-handle { min-height: 44px; }
+.rule-card.drop-before::before { top: 0; }
+.rule-card.drop-after::after { bottom: 0; }
 @media (max-width: 600px) {
   .rule-card > .rule-editor { padding: 16px; }
   .rule-expand-label { display: flex; margin: 9px 0 0; }

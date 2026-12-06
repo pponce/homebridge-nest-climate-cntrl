@@ -140,7 +140,7 @@ try {
   const saved = async () => (await server.config.snapshot()).config.rules.fans;
   const save = async () => { await page.getByRole('button', { name: 'Save changes', exact: true }).click(); await page.waitForFunction(() => document.getElementById('save-bar').hidden); };
   const drag = async (name, target, after = false, cancel = false) => {
-    await page.locator('#rule-list').evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await row(name).locator('.rule-drag-handle').scrollIntoViewIfNeeded();
     const handle = await row(name).locator('.rule-drag-handle').boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
     await page.mouse.down();
@@ -237,7 +237,7 @@ try {
   assert.equal(await page.locator('#save-bar').isHidden(), true, 'Viewing legacy order does not rewrite priorities');
   const touch = await page.context().newCDPSession(page);
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-  await page.locator('#rule-list').evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await row('Night breeze').locator('.rule-drag-handle').scrollIntoViewIfNeeded();
   const touchStart = await row('Night breeze').locator('.rule-drag-handle').boundingBox();
   const touchX = touchStart.x + touchStart.width / 2;
   const touchY = touchStart.y + touchStart.height / 2;
