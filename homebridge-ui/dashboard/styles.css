@@ -127,6 +127,12 @@ svg { display: block; }
 .temperature-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; margin: 21px 0 16px; gap: 12px; }
 .current-temperature { padding-top: 8px; font-size: 58px; line-height: 1; font-weight: 400; letter-spacing: -3.3px; font-variant-numeric: tabular-nums; }
 .current-temperature span { font-size: 24px; letter-spacing: -.5px; vertical-align: top; display: inline-block; margin-top: 8px; color: var(--muted); }
+.temperature-caption { display: block; margin-top: 9px; font-size: 11px; line-height: 1.4; letter-spacing: normal; color: var(--muted); }
+.control-temperature { flex: 1 1 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border-radius: 10px; background: var(--accent-wash); }
+.control-temperature > div { min-width: 0; font-size: 12px; }
+.control-temperature small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.control-temperature strong { font-size: 22px; font-weight: 550; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.controller-temperature { font-weight: 650; }
 .temperature-target { text-align: right; color: var(--muted); font-size: 10px; max-width: 100%; }
 .temperature-target strong { display: block; font-size: 19px; font-weight: 550; color: var(--text); margin-bottom: 1px; }
 .adjusted-target { display: block; margin-top: 5px; }
@@ -228,6 +234,7 @@ svg { display: block; }
 .fan-curve-area { fill: var(--accent-wash); opacity: .65; }
 .fan-curve-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
 .fan-curve-preview .fan-curve-line { stroke-dasharray: 5 3; }
+.fan-curve-off-segment { stroke-dasharray: 5 3; }
 .fan-curve-now { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 4; }
 .fan-curve-now-label { font-weight: 700; }
 .fan-curve-current { fill: var(--accent-deep); stroke: var(--surface); stroke-width: 1; }
@@ -716,3 +723,4 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 .schedule-warning { padding: 10px; border-left: 3px solid #ac7430; background: #fff4df; color: #32200b; }
 
 .schedule-response textarea { width: 100%; box-sizing: border-box; font-family: monospace; resize: vertical; }
+

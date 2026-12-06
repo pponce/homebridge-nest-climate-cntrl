@@ -31,7 +31,7 @@ export function selectedNestSensor(data = {}) {
 }
 
 // Use running-engine feedback, never unsaved rule settings, to describe the controller.
-export function temperatureControlView(device, snapshot, live = true) {
+export function temperatureControlView(device, snapshot, live = true, now = Date.now()) {
   const data = device.data || {};
   const selected = selectedNestSensor(data);
   const name = (id) => id === '' ? 'Thermostat sensor' : id === null ? 'Current sensor not reported' :
@@ -78,7 +78,21 @@ export function temperatureControlView(device, snapshot, live = true) {
   } else if (selected === null) {
     detail = 'Nest has not reported a recognized temperature-sensor selection.';
   }
-  return { title, label, tone, detail, sensors, rules };
+  let room = null;
+  if (controller && controller.status !== 'restoring') {
+    const runtime = automation.rules.find((rule) => rule.id === controller.id);
+    const report = runtime.explanation;
+    const count = report?.sources?.length ?? 0;
+    const current = Number.isFinite(report?.evaluatedAt) && report.evaluatedAt <= now + 1000 &&
+      now - report.evaluatedAt <= 90000 && count > 0 && report.sources.every((source) =>
+        source.available && Number.isFinite(source.temperature) && Number.isFinite(source.lastReadAt) &&
+        source.lastReadAt <= now + 1000 && now - source.lastReadAt <= 90000);
+    room = { ruleId: runtime.id, name: runtime.name, count,
+      label: count === 1 ? 'Control sensor temperature' : 'Control sensor average',
+      temperature: current && Number.isFinite(report.average) ? report.average : null,
+      desired: runtime.desiredTemperature ?? report?.heating?.desired ?? null };
+  }
+  return { title, label, tone, detail, sensors, rules, room };
 }
 
 // Normalize supported legacy containers without discarding credentials or unknown options.
@@ -230,5 +244,6 @@ export function scheduleOverview(device, snapshot, options = {}, live = true, no
   return { name: data.description || (device ? 'Thermostat' : 'No thermostat selected'), modeLabel, mode, zone, points, empty,
     eco: data.eco_mode === true, live, control: { title, label, tone, detail, rules: view?.rules || [], runtime } };
 }
+
 
 

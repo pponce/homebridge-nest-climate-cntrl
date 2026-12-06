@@ -718,7 +718,8 @@ function renderThermostats() {
     const row = el('div', undefined, 'temperature-row'); const current = el('div', undefined, 'current-temperature');
     const actual = Number.isFinite(data.current_temperature) ? displayTemperature(data.current_temperature, scale).toFixed(1) : '—';
     current.append(document.createTextNode(actual), el('span', '°' + scale));
-    current.setAttribute('aria-label', 'Current temperature ' + formatTemp(data.current_temperature));
+    current.append(el('small', 'Nest temperature', 'temperature-caption'));
+    current.setAttribute('aria-label', 'Nest temperature ' + formatTemp(data.current_temperature));
     const target = el('div', undefined, 'temperature-target');
     const nativeTarget = data.hvac_mode === 'heat' ? data.target_temperature_low ?? data.target_temperature :
       data.hvac_mode === 'cool' ? data.target_temperature_high ?? data.target_temperature : data.target_temperature;
@@ -726,6 +727,14 @@ function renderThermostats() {
     if (host) target.append(el('strong', targetText), document.createTextNode('Nest target · ' + (data.hvac_mode || 'Unknown mode')));
     else renderTarget(device, target, targetText);
     row.append(current, target);
+    const room = temperatureControlView(device, state.status, Boolean(available)).room;
+    if (room) {
+      const reading = el('div', undefined, 'control-temperature');
+      const label = el('div'); label.append(el('span', room.label),
+        el('small', (room.count ? room.count + ' selected sensor' + (room.count === 1 ? '' : 's') + ' · ' : '') + room.name));
+      reading.append(label, el('strong', room.temperature === null ? 'Unavailable' : formatTemp(room.temperature)));
+      row.append(reading);
+    }
     const facts = el('div', undefined, 'device-facts');
     if (Number.isFinite(data.current_humidity)) { const fact = el('span'); fact.append(icon('droplet'), document.createTextNode(Math.round(data.current_humidity) + '% humidity')); facts.append(fact); }
     const updated = el('span'); updated.append(icon('clock'), document.createTextNode(when(device.lastUpdate))); facts.append(updated);
@@ -895,14 +904,15 @@ function overviewFanCurve(card, runtime, entry) {
   const source = overviewFanSources.get(entry.id);
   const reportedSpeed = entry.feedbackCurrent && entry.running ? entry.speed : null;
   const view = fanCurveView(rule, source, current ? report?.average : null, reportedSpeed,
-    entry.feedbackCurrent ? entry.running : undefined);
+    entry.feedbackCurrent ? entry.running : undefined, report?.condition);
   if (!view) return;
   const fan = report?.fans?.find((fan) => fan.id === entry.id);
   const active = current && runtime.enabled && !runtime.paused && !entry.override && !entry.restoring &&
     entry.feedbackCurrent && entry.controllerId === runtime.id && report?.condition?.demand === true;
   const status = !runtime.enabled ? 'Preview · rule disabled' : runtime.paused || entry.override ? 'Preview · automatic control paused' :
     !current || view.average === null ? 'Waiting for current room readings' : !entry.feedbackCurrent ? 'Preview · fan feedback unavailable' :
-      entry.restoring ? 'Preview · restoring previous setting' : !active ? 'Preview · rule is not requesting this fan' :
+      entry.restoring ? 'Preview · restoring previous setting' : report?.condition?.demand === false ? 'Run condition not met · no run request' :
+        !active ? 'Preview · rule is not requesting this fan' :
         fan?.pending ? 'Awaiting fan feedback' : fan?.nextEligibleAt > Date.now() ? 'Waiting for the next speed update' :
           fan?.holdingSpeed ? 'Holding the reported speed' : 'Automatic curve active';
   const figure = el('figure', undefined, 'fan-curve-figure' + (active ? '' : ' fan-curve-preview'));
@@ -915,7 +925,7 @@ function overviewFanCurve(card, runtime, entry) {
   const legend = el('div', undefined, 'fan-curve-key');
   const curve = el('div'); curve.append(el('i', undefined, 'fan-curve-dot'));
   const number = (value) => Number(value.toFixed(1)) + '%';
-  curve.append(el('span', view.current === null ? 'Curve point unavailable' : view.mapped ?
+  curve.append(el('span', view.current === null ? 'Rule point unavailable' : view.current === 0 ? 'Rule: Off · 0% (no run request)' : view.mapped ?
     'Curve setting: ' + view.settingLabel + ' · ' + number(view.setting) :
     'Curve request: ' + number(view.requested) + (view.setting === null ? ' · supported setting unavailable' : ' → fan setting ' + number(view.setting))));
   const feedback = el('div'); feedback.append(el('i', undefined, 'fan-curve-dot reported'));
@@ -924,7 +934,10 @@ function overviewFanCurve(card, runtime, entry) {
   legend.append(curve, feedback); figure.append(legend);
   figure.append(el('p', 'Rule range ' + view.minimum + '–' + view.maximum + '% · ' +
     (view.mapped ? 'Steps show mapped fan settings.' : 'Line shows the percentage curve.') +
-    ' Off is shown separately; the run condition decides on/off.' +
+    (view.temperatureGate ? ' Run ' + (view.inclusive ? 'at or above ' : 'above ') + formatTemp(view.threshold) +
+      '; stop at or below ' + formatTemp(view.stopAt) + '. Between these temperatures, keep the previous run state.' :
+      ' The thermostat’s heating/cooling state decides on/off.') +
+    ' The green ring shows actual fan feedback; another rule or a restored setting can keep the fan on.' +
     (view.reportedOutside ? ' The reported setting is outside this curve’s range.' : ''), 'fan-curve-footnote'));
   card.append(figure);
 }
@@ -1081,6 +1094,11 @@ function renderTemperatureController(device, expanded) {
   const applied = view.rules.find((rule) => ['active', 'interval', 'updating', 'recovering'].includes(rule.status));
   const runtime = applied && state.status.automation?.rules?.find((rule) => rule.id === applied.id);
   const targetPolicy = runtime || device.scheduleControls?.temperatureRule;
+  if (view.room) {
+    heading.append(el('small', view.room.label + ': ' +
+      (view.room.temperature === null ? 'Unavailable' : formatTemp(view.room.temperature)), 'controller-temperature'));
+    if (Number.isFinite(view.room.desired)) heading.append(el('small', 'Desired room target: ' + formatTemp(view.room.desired)));
+  }
   if (targetPolicy) {
     heading.append(el('small', temperatureTargetLabel(targetPolicy)));
     body.append(el('p', temperatureTargetLabel(targetPolicy), 'small-note'));
@@ -2375,5 +2393,6 @@ if (host) {
   await connectionPage.load();
 }
 checkSession();
+
 
 

@@ -1,22 +1,40 @@
 import { fanCurveStages, fanRulePlan, fanSpeedError, mappedSpeed, supportedSpeed } from './fan-speed.js';
 
 // A read-only view of the same bounded curve and mapping used by fan rules.
-export function fanCurveView(rule, source, temperature, reportedSpeed, reportedRunning) {
+export function fanCurveView(rule, source, temperature, reportedSpeed, reportedRunning, condition) {
   if (rule.speedMode !== 'curve' || fanSpeedError(rule)) return null;
   const average = Number.isFinite(temperature) ? temperature : null;
   const startsAt = rule.desiredTemperature + rule.startGap;
   const fullAt = rule.desiredTemperature + rule.fullSpeedGap;
   const padding = Math.max(0.2, (fullAt - startsAt) * 0.1);
-  const low = Math.min(startsAt, average ?? startsAt) - padding;
-  const high = Math.max(fullAt, average ?? fullAt) + padding;
+  const temperatureGate = condition?.action === 'temperature' && Number.isFinite(condition.threshold);
+  const stopAt = temperatureGate && Number.isFinite(condition.stopThreshold) ? condition.stopThreshold : condition?.threshold;
+  // The engine's demand preserves hysteresis; a fan's reported power may instead
+  // reflect a manual hold, another rule, or a command still awaiting feedback.
+  const transition = temperatureGate ? condition.demand === true ? stopAt : condition.threshold : null;
+  const low = Math.min(startsAt, average ?? startsAt, temperatureGate ? stopAt : startsAt) - padding;
+  const high = Math.max(fullAt, average ?? fullAt, temperatureGate ? condition.threshold : fullAt) + padding;
   const stages = fanCurveStages(rule, source);
   const requested = average === null ? null : fanRulePlan({ ...rule, action: 'cooling' },
     { temperature: average, hvacState: 'cooling' }).speed;
   const setting = requested === null ? null : supportedSpeed(source, requested, rule.minimumSpeed, rule.maximumSpeed);
   const mapping = mappedSpeed(source?.speedMapping, setting);
-  const points = stages ? stages.flatMap((stage) => [
+  let points = stages ? stages.flatMap((stage) => [
     [stage.from ?? low, stage.commandMin], [stage.through ?? high, stage.commandMin],
   ]) : [[low, rule.minimumSpeed], [startsAt, rule.minimumSpeed], [fullAt, rule.maximumSpeed], [high, rule.maximumSpeed]];
+  const speedAt = (at) => {
+    const speed = fanRulePlan({ ...rule, action: 'cooling' }, { temperature: at, hvacState: 'cooling' }).speed;
+    return stages ? supportedSpeed(source, speed, rule.minimumSpeed, rule.maximumSpeed) : speed;
+  };
+  let offThrough = null;
+  if (temperatureGate) {
+    offThrough = transition;
+    points = [[low, 0], [transition, 0], [transition, speedAt(transition)],
+      ...points.filter(([at]) => at >= transition)];
+  } else if (condition?.demand === false) {
+    offThrough = high;
+    points = [[low, 0], [high, 0]];
+  }
   const shown = stages?.length > 10 ? Array.from({ length: 10 }, (_, i) => stages[Math.round(i * (stages.length - 1) / 9)]) : stages;
   const levels = shown ? shown.map((stage) => ({ value: stage.commandMin, label: stage.mapping.label })) :
     [...new Set(Array.from({ length: 5 }, (_, i) => rule.minimumSpeed + i / 4 * (rule.maximumSpeed - rule.minimumSpeed)))]
@@ -26,9 +44,13 @@ export function fanCurveView(rule, source, temperature, reportedSpeed, reportedR
   const reportedOff = reportedRunning === false;
   const reported = reportedOff ? 0 : Number.isFinite(reportedSpeed) ? stages ? reportedStage?.commandMin ?? null :
     reportedSpeed >= rule.minimumSpeed && reportedSpeed <= rule.maximumSpeed ? reportedSpeed : null : null;
+  const demandKnown = !condition || typeof condition.demand === 'boolean';
+  const current = average === null || !demandKnown ? null : condition?.demand === false ? 0 : stages ? setting : requested;
   return { low, high, startsAt, fullAt, minimum: rule.minimumSpeed, maximum: rule.maximumSpeed,
     points, levels, mapped: Boolean(stages), average, requested, setting, settingLabel: mapping?.label ?? null,
-    current: stages ? setting : requested, reported, reportedOff,
+    current, reported, reportedOff, offThrough, temperatureGate, stopAt,
+    threshold: temperatureGate ? condition.threshold : null, inclusive: condition?.inclusive === true,
+    demand: condition?.demand,
     reportedOutside: !reportedOff && Number.isFinite(reportedSpeed) && reported === null };
 }
 
@@ -48,7 +70,7 @@ export function drawFanCurve(host, view, formatTemperature, unit) {
     ' by room temperature. Rule limits ' + view.minimum + ' to ' + view.maximum + ' percent. ' +
     (view.average === null ? 'Current room temperature is unavailable.' : 'Room average ' + formatTemperature(view.average) + '. ') +
     (view.current === null ? '' : 'Curve point ' + view.current.toFixed(1) + ' percent. ') +
-    'Off is a separate row below the running-speed curve. ' +
+    (view.offThrough === null ? 'Off is a separate row below the running-speed curve. ' : 'The dashed curve at zero shows the rule’s off range. ') +
     (view.reportedOff ? 'Hollow marker shows the fan is off.' : view.reported === null ? '' : 'Hollow marker shows the reported setting.'));
   const add = (tag, attrs, value) => {
     const node = document.createElementNS(svg.namespaceURI, tag);
@@ -64,9 +86,14 @@ export function drawFanCurve(host, view, formatTemperature, unit) {
   }
   add('line', { x1: left, x2: right, y1: offRow, y2: offRow, class: 'fan-curve-grid fan-curve-off-line' });
   add('text', { x: left - 9, y: offRow + 4, 'text-anchor': 'end', class: 'fan-curve-axis fan-curve-off-label' }, 'Off · 0%');
-  const d = view.points.map(([temperature, speed], index) => (index ? 'L' : 'M') + x(temperature).toFixed(2) + ' ' + y(speed).toFixed(2)).join(' ');
-  add('path', { d: d + ' L' + right + ' ' + runningBottom + ' L' + left + ' ' + runningBottom + ' Z', class: 'fan-curve-area' });
-  add('path', { d, class: 'fan-curve-line' });
+  const path = (points) => points.map(([temperature, speed], index) => (index ? 'L' : 'M') + x(temperature).toFixed(2) + ' ' + y(speed).toFixed(2)).join(' ');
+  const d = path(view.points);
+  const baseline = view.offThrough === null ? runningBottom : offRow;
+  add('path', { d: d + ' L' + right + ' ' + baseline + ' L' + left + ' ' + baseline + ' Z', class: 'fan-curve-area' });
+  if (view.offThrough !== null) {
+    add('path', { d: path([[view.low, 0], [view.offThrough, 0]]), class: 'fan-curve-line fan-curve-off-segment' });
+    if (view.offThrough < view.high) add('path', { d: path(view.points.slice(1)), class: 'fan-curve-line' });
+  } else add('path', { d, class: 'fan-curve-line' });
   const ticks = width < 320 ? [view.low, view.high] : [view.low, (view.low + view.high) / 2, view.high];
   ticks.forEach((value, index) => add('text', { x: x(value), y: bottom + 19,
     'text-anchor': index === 0 ? 'start' : index === ticks.length - 1 ? 'end' : 'middle', class: 'fan-curve-axis' },
@@ -89,4 +116,5 @@ export function drawFanCurve(host, view, formatTemperature, unit) {
   }
   host.replaceChildren(svg);
 }
+
 

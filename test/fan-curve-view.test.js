@@ -92,3 +92,51 @@ test('reported Off is distinct from retained speed and the running-speed curve',
   assert.equal(percent.reported, 0);
   assert.equal(percent.reportedOff, true);
 });
+
+test('temperature-gated curves show zero below the start threshold and preserve both hysteresis states', () => {
+  const gated = { ...rule, action: 'temperature', threshold: 24, hysteresis: 1 };
+  for (const previousDemand of [false, true]) {
+    for (const temperature of [20, 23, 23.5, 24, 24.001, 27, 32]) {
+      const plan = fanRulePlan(gated, { temperature, previousDemand });
+      const condition = { action: 'temperature', threshold: 24, stopThreshold: 23, demand: plan.demand };
+      const view = fanCurveView(gated, source, temperature, 50, plan.demand, condition);
+      const expected = plan.demand ? supportedSpeed(source, plan.speed, 14, 60) : 0;
+      assert.equal(view.current, expected);
+      assert.equal(view.offThrough, plan.demand ? 23 : 24);
+      const onCurve = view.points.slice(1).some(([end, speed], i) => {
+        const [start, before] = view.points[i];
+        return temperature >= start && temperature <= end && before === expected && (start < end || speed === expected);
+      });
+      assert.ok(onCurve, 'Rule marker must lie on its plotted step at ' + temperature + ' with prior demand ' + previousDemand);
+      if (!plan.demand) assert.equal(view.reported, view.current, 'Off ring and rule dot share the zero row');
+    }
+  }
+});
+
+test('temperature start and stop thresholds are independent of speed-rise temperature', () => {
+  const condition = { action: 'temperature', threshold: 29, stopThreshold: 28, demand: false };
+  const cold = fanCurveView(rule, source, 26, 50, false, condition);
+  assert.equal(cold.current, 0);
+  assert.equal(cold.offThrough, 29);
+  assert.ok(cold.high > 29);
+  const hot = fanCurveView(rule, source, 30, 50, true, { ...condition, demand: true });
+  assert.equal(hot.current, 57);
+  const boundary = fanCurveView(rule, source, 25, 50, true, {
+    ...condition, threshold: 25, stopThreshold: fanCurveView(rule, source, 25).points[1][0], demand: true,
+  });
+  assert.ok(boundary.points.slice(1).every(([x, y], i) => x === boundary.points[i][0] || y === boundary.points[i][1]),
+    'Clipping at a mapped boundary retains vertical steps, never diagonal ramps');
+});
+
+test('HVAC gates and unavailable demand never infer on/off from reported fan power', () => {
+  const off = fanCurveView(rule, source, 25, 50, true, { action: 'heating', demand: false });
+  assert.equal(off.current, 0);
+  assert.equal(off.reported, 57, 'Another owner or restored state can keep the actual fan running');
+  assert.ok(off.points.every(([, speed]) => speed === 0));
+  const on = fanCurveView(rule, source, 20, 50, false, { action: 'heating', demand: true });
+  assert.equal(on.current, 14, 'Heating may demand minimum speed even in a cold room');
+  assert.equal(on.reported, 0, 'Feedback can lag the requested state');
+  assert.equal(fanCurveView(rule, source, 25, 50, false, { action: 'heating', demand: null }).current, null);
+  assert.equal(fanCurveView(rule, source, null, 50, false, { action: 'heating', demand: false }).current, null);
+});
+

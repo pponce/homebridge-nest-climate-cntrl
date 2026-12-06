@@ -51,7 +51,7 @@ export async function checkRuleExplanations(page, output, label) {
             overrideUntil: mode === 'override' ? now + 3600000 : null } } },
       { id: 'temperature-1', kind: 'temperature', name: 'Living balance', thermostatId: 'T1', enabled: true,
         temperatureControl: 'interval', phase: 'waiting', reason: 'Waiting for the minimum heating-target update interval.',
-        nestTarget: 23, lastAction: { value: 23, status: 'confirmed' },
+        roomTemperature: 25.5, desiredTemperature: 22, nestTarget: 23, lastAction: { value: 23, status: 'confirmed' },
         explanation: { evaluatedAt, sources, average: 25.5,
           heating: { desired: 22, physical: 27.5, rawOffset: 2, maximumOffset: 1.5, calculatedTarget: 23.5,
             targetSource: 'rule', minimumIntervalMinutes: 5, nextEligibleAt: now + 60000 } } },
@@ -61,7 +61,12 @@ export async function checkRuleExplanations(page, output, label) {
       Object.assign(active.explanation.speed, { minimum: 14, maximum: 60, calculated: 42.75 });
       fan.supportedSpeed = 42;
       if (mode === 'mapped-paused') { active.paused = true; fan.override = 'Manual fan change'; }
-      if (mode === 'mapped-off') { fan.running = false; fan.controllerId = null; fan.ownerId = null; active.explanation.condition.demand = false; }
+      if (['mapped-off', 'mapped-gap-off', 'mapped-gap-on'].includes(mode)) {
+        active.explanation.average = mode === 'mapped-off' ? 22.5 : 23.5;
+        fan.running = mode === 'mapped-gap-on';
+        active.explanation.condition.demand = fan.running;
+        if (!fan.running) { fan.controllerId = null; fan.ownerId = null; }
+      }
       if (mode === 'mapped-unknown') { active.explanation.average = null; fan.available = false; }
       if (mode === 'mapped-hot') active.explanation.average = 32;
     }
@@ -82,7 +87,7 @@ export async function checkRuleExplanations(page, output, label) {
   const sourceHandler = async (route) => {
     const response = await route.fetch(); const data = await response.json(); const now = Date.now();
     const living = data.sources.find((source) => source.id === 'living-fan');
-    Object.assign(living, { name: 'Living room fan', running: mode !== 'source-off' && mode !== 'mapped-off',
+    Object.assign(living, { name: 'Living room fan', running: !['source-off', 'mapped-off', 'mapped-gap-off'].includes(mode),
       available: mode !== 'mapped-unknown', speed: 50, speedAvailable: true, canSetSpeed: true, lastReadAt: now,
       speedCapabilities: { min: 0, max: 100, step: mode.startsWith('mapped') ? 1 : 25,
         values: mode.startsWith('mapped') ? Array.from({ length: 101 }, (_, index) => index) : [0, 25, 50, 75, 100] } });
@@ -117,6 +122,11 @@ export async function checkRuleExplanations(page, output, label) {
     await page.reload();
     await page.getByRole('heading', { name: 'Your thermostats', exact: true }).waitFor();
     await refresh();
+    const thermostatCard = page.locator('#thermostats .thermostat-card').first();
+    assert.equal(await thermostatCard.locator('.temperature-controller').getAttribute('open'), null);
+    assert.match(await thermostatCard.locator('.current-temperature').innerText(), /21.5.*Nest temperature/s);
+    assert.match(await thermostatCard.locator('.control-temperature').innerText(), /Control sensor average.*2 selected sensors.*25.5/s);
+    assert.match(await thermostatCard.locator('.temperature-controller > summary').innerText(), /Control sensor average: 25.5.*Desired room target: 22.0/s);
     const aligned = await page.locator('#thermostats .thermostat-card').evaluateAll((cards) => cards.slice(0, 2).map((card) =>
       ['.current-temperature', '.device-facts', '.thermostat-controls'].map((selector) => card.querySelector(selector).getBoundingClientRect().y)));
     assert.equal(aligned.length, 2);
@@ -202,20 +212,34 @@ export async function checkRuleExplanations(page, output, label) {
     await card('living-fan').screenshot({ path: path.join(output, label + '-fan-curve-dark.png') });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width: 1280, height: 1000 });
-    for (const nextMode of ['mapped-paused', 'mapped-off', 'mapped-unknown', 'mapped-hot', 'mapped-fahrenheit']) {
+    for (const nextMode of ['mapped-paused', 'mapped-off', 'mapped-gap-off', 'mapped-gap-on', 'mapped-unknown', 'mapped-hot', 'mapped-fahrenheit']) {
       mode = nextMode; await page.reload(); await refresh(); await graph().waitFor();
       const status = await card('living-fan').locator('.fan-curve-status').innerText();
       if (mode === 'mapped-paused') assert.match(status, /Preview · automatic control paused/);
-      if (mode === 'mapped-off') {
-        assert.match(status, /Preview · rule is not requesting this fan/);
+      if (['mapped-off', 'mapped-gap-off'].includes(mode)) {
+        assert.match(status, /Run condition not met/);
+        assert.equal(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '0');
+        assert.equal(await graph().locator('.fan-curve-current').getAttribute('cy'), await graph().locator('.fan-curve-reported').getAttribute('cy'));
+        assert.equal(await graph().locator('.fan-curve-off-segment').count(), 1);
+        assert.match(await card('living-fan').locator('.fan-curve-key').innerText(), /Rule: Off · 0%/);
         assert.equal(await graph().locator('.fan-curve-reported').getAttribute('data-speed'), '0');
         assert.equal(await graph().getByText('Off · 0%', { exact: true }).count(), 1);
         assert.match(await card('living-fan').locator('.fan-curve-key').innerText(), /Reported: Off · 0%/);
+      }
+      if (mode === 'mapped-gap-on') assert.notEqual(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '0');
+      if (mode === 'mapped-off') {
+        await page.setViewportSize({ width: 390, height: 844 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await card('living-fan').screenshot({ path: path.join(output, label + '-fan-off-mobile.png') });
+        await thermostatCard.screenshot({ path: path.join(output, label + '-control-temperature-mobile.png') });
+        await page.setViewportSize({ width: 1280, height: 1000 });
       }
       if (mode === 'mapped-unknown') assert.equal(await graph().locator('.fan-curve-current, .fan-curve-reported').count(), 0);
       if (mode === 'mapped-hot') assert.equal(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '57');
       if (mode === 'mapped-fahrenheit') {
         assert.match(await graph().getAttribute('aria-label'), /77.9°F/);
+        assert.match(await thermostatCard.locator('.control-temperature').innerText(), /77.9°F/);
+        assert.match(await thermostatCard.locator('.current-temperature').innerText(), /70.7/);
         await card('living-fan').screenshot({ path: path.join(output, label + '-fan-curve-fahrenheit.png') });
       }
     }
@@ -252,4 +276,5 @@ export async function checkRuleExplanations(page, output, label) {
     await refresh();
   }
 }
+
 

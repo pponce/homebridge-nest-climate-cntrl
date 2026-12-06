@@ -93,4 +93,35 @@ test('missing selection, disconnection, engine failure and ambiguous controllers
   assert.equal(f.view().title, 'Control status unavailable');
 });
 
+test('control reading uses the running rule’s selected-sensor average, separate from Nest and the target', () => {
+  const f = fixture(); const now = Date.now();
+  f.device.data.current_temperature = 24;
+  const runtime = { ...f.rule, temperatureControl: 'interval', desiredTemperature: 22,
+    explanation: { evaluatedAt: now, average: 21, sources: [20, 22].map((temperature) => ({
+      temperature, available: true, lastReadAt: now,
+    })) } };
+  f.snapshot.automation.rules = [runtime];
+  assert.deepEqual(f.view().room, { ruleId: 'rooms', name: 'Room average', count: 2,
+    label: 'Control sensor average', temperature: 21, desired: 22 });
+  assert.equal(f.device.data.current_temperature, 24);
+  runtime.explanation.sources.pop(); runtime.explanation.average = 20;
+  assert.equal(f.view().room.label, 'Control sensor temperature');
+  assert.equal(f.view().room.temperature, 20);
+  runtime.explanation.sources[0].available = false;
+  assert.equal(f.view().room.temperature, null, 'Missing selected inputs cannot produce a partial average');
+  runtime.explanation.sources[0].available = true;
+  assert.equal(temperatureControlView(f.device, f.snapshot, true, now + 90001).room.temperature, null);
+  runtime.explanation.sources[0].lastReadAt = now - 90001;
+  assert.equal(f.view().room.temperature, null);
+  for (const status of ['paused', 'disabled', 'standby', 'scheduled', 'restoring', 'unavailable']) {
+    runtime.temperatureControl = status;
+    assert.equal(f.view().room, null, status + ' must not claim to drive the thermostat with an average');
+  }
+  runtime.temperatureControl = 'active';
+  assert.equal(f.view(false).room, null);
+  f.snapshot.automation.rules.push({ ...runtime, id: 'conflicting-rule' });
+  assert.equal(f.view().room, null);
+});
+
+
 

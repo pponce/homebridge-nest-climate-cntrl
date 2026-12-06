@@ -372,7 +372,7 @@ try {
   await page.getByText('Connected', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Temperature units', { exact: false }).inputValue(), 'F');
   await navigate(page, 'Overview', true);
-  await page.getByLabel('Current temperature 70.7°F', { exact: true }).waitFor();
+  await page.getByLabel('Nest temperature 70.7°F', { exact: true }).waitFor();
   assert.match(await page.locator('#schedule-preview').innerText(), /69.8°F/);
   await navigate(page, 'Sensors & fans', true);
   await page.locator('#source-list').getByText('68.2°F', { exact: true }).waitFor();
@@ -515,6 +515,7 @@ try {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));
 }
+
 
 
 
