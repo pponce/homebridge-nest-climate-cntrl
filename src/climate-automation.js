@@ -1104,13 +1104,16 @@ export class ClimateAutomation {
     state.reason = reason;
   }
 
-  resetTemperatureTarget(state) {
+  resetTemperatureTarget(state, retainRoomTarget = false) {
     delete state.ecoCommandPending;
     delete state.ecoAwaitingOn;
     delete state.ecoSuspended;
-    delete state.roomTarget;
+    if (!retainRoomTarget || temperatureTargetMode(state.rule) === 'fixed') {
+      delete state.roomTarget;
+    }
     delete state.manualTarget;
     delete state.scheduleTarget;
+    delete state.manualAdjustmentEpoch;
     state.controlStarted = false;
     state.targetEpoch = (state.targetEpoch ?? 0) + 1;
   }
@@ -1960,16 +1963,28 @@ export class ClimateAutomation {
         state.paused = false;
       } else {
         if (state.rule.kind === 'temperature') {
+          const resumed = new Set();
           for (const candidate of this.states.values()) {
             if (candidate.rule.kind === 'temperature' && candidate.rule.thermostatId === state.rule.thermostatId) {
+              const wasPaused = candidate.paused;
               candidate.paused = payload.action === 'pause';
               if (candidate.paused) {
+                delete candidate.manualAdjustmentEpoch;
                 candidate.thermostatPause = 'Paused by you. Resume any group for this thermostat to continue temperature automation.';
               } else {
                 delete candidate.thermostatPause;
-                this.resetTemperatureTarget(candidate);
+                if (wasPaused) {
+                  this.resetTemperatureTarget(candidate, true);
+                  resumed.add(candidate.rule.id);
+                }
               }
             }
+          }
+          // Resume permits one bounded adjustment for the currently eligible rule.
+          // Other groups retain their targets without banking a future interval bypass.
+          const winner = this.states.get(this.temperaturePolicy(state.rule.thermostatId)?.id);
+          if (winner && resumed.has(winner.rule.id)) {
+            winner.manualAdjustmentEpoch = winner.targetEpoch;
           }
         }
         state.paused = payload.action === 'pause';
@@ -1982,10 +1997,9 @@ export class ClimateAutomation {
         delete state.override;
         state.awaySince = null;
         if (!state.paused) {
-          if (state.rule.kind === 'temperature') {
-            this.resetTemperatureTarget(state);
+          if (state.rule.kind !== 'temperature') {
+            state.controlStarted = false;
           }
-          state.controlStarted = false;
           state.fanObserved = {};
           state.fanSpeedObserved = {};
           state.demand = false;
@@ -2037,6 +2051,7 @@ export class ClimateAutomation {
     await this.heatingResponse.persist(true);
   }
 }
+
 
 
 

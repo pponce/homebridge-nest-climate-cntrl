@@ -1,4 +1,8 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## Unreleased
+
+- Resuming temperature automation retains the last desired room temperature and permits one immediate sensor-based Nest target adjustment. Further automatic adjustments use the configured minimum interval. Fixed rules use their saved target; Nest confirmation, sensor availability and rule eligibility checks still apply.
+
 ## v0.6.19
 
 **Clear separation between rule selection and card content.**

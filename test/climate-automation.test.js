@@ -506,7 +506,7 @@ test('the pause option covers HomeKit while duplicate target writes do not pause
   assert.equal(f.rule('rooms').desiredTemperature, 21);
 });
 
-test('saved desired edits and Resume use the exact saved target instead of preserving a temporary adjustment', async (t) => {
+test('saved desired edits replace a temporary target while Resume retains the current room target', async (t) => {
   const f = await fixture(t);
   await f.engine.tick();
   f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
@@ -521,7 +521,8 @@ test('saved desired edits and Resume use the exact saved target instead of prese
   assert.equal(f.rule('rooms').desiredTemperature, 25);
   await f.engine.control({ id: 'rooms', action: 'pause' });
   await f.engine.control({ id: 'rooms', action: 'resume' });
-  assert.equal(f.rule('rooms').desiredTemperature, 24);
+  assert.equal(f.rule('rooms').desiredTemperature, 25);
+  assert.equal(f.rule('rooms').targetSource, 'manual');
 });
 
 test('the saved room target can be restored without pausing the sensor group', async (t) => {
@@ -735,7 +736,7 @@ test('direct manual commands pause before feedback and resume explicitly starts 
   assert.equal(f.commands.length, 1);
   await f.engine.control({ id: 'rooms', action: 'resume' });
   assert.equal(f.rule('rooms').paused, false);
-  assert.equal(f.commands.length, 1);
+  assert.equal(f.commands.length, 2, 'Resume applies the retained room target immediately');
   f.advance(5 * minute);
   await f.engine.tick();
   assert.equal(f.commands.length, 2);
@@ -2476,6 +2477,7 @@ test('a confirmed native schedule target at the window boundary expires the manu
   f.dashboard.update('T', 'Thermostat', { schedules: { 0: {
     earlier: { time: 9 * 3600, 'temp-min': 21 }, next: { time: 10 * 3600 + 5 * 60, 'temp-min': 20 },
   } } }, 'A');
+  await f.engine.control({ id: 'night', action: 'pause' });
   await f.engine.control({ id: 'night', action: 'resume' });
   await f.engine.evaluate();
   await f.engine.setRoomTarget('thermostat', { ruleId: 'night', value: 23 });
@@ -3511,4 +3513,98 @@ test('fixed learning policy respects priority, occupancy, windows, disable and e
   await f.engine.tick();
   assert.equal(f.engine.temperaturePolicy('T').targetMode, 'follow');
   assert.equal(f.dashboard.schedules.snapshot('T').learningPaused, false);
+});
+
+
+
+test('temperature Resume retains the last Follow room target, compensates immediately and restarts automatic timing', async (t) => {
+  const f = await fixture(t, { temperature: [{ ...temperatureRule, targetMode: 'follow', minimumIntervalMinutes: 30 }] });
+  await f.engine.tick();
+  await f.engine.setRoomTarget('thermostat', { ruleId: 'rooms', value: 23 });
+  await f.engine.tick();
+  await f.engine.control({ id: 'rooms', action: 'pause' });
+  await f.engine.tick();
+  const writes = f.commands.length;
+  assert.notEqual(f.commands.at(-1).target_temperature_low, 24.5, 'Pause restores the native baseline');
+  await f.engine.control({ id: 'rooms', action: 'resume' });
+  assert.equal(f.rule('rooms').desiredTemperature, 23);
+  assert.equal(f.rule('rooms').targetSource, 'manual');
+  assert.equal(f.commands.length, writes + 1);
+  assert.equal(f.commands.at(-1).target_temperature_low, 24.5, 'Resume compensates for the selected average');
+  await f.engine.tick();
+  f.source('room').temperature = 24;
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').temperatureControl, 'interval');
+  assert.equal(f.rule('rooms').nextChangeAt, f.now() + 30 * minute);
+  await f.engine.control({ id: 'rooms', action: 'resume' });
+  assert.equal(f.commands.length, writes + 1, 'Repeated Resume on a running rule cannot bypass automatic timing');
+  f.advance(30 * minute);
+  await f.engine.tick();
+  assert.equal(f.commands.length, writes + 2);
+  assert.equal(f.commands.at(-1).target_temperature_low, 23);
+});
+
+test('temperature Resume waits for restoration confirmation without losing its room target or repeating commands', async (t) => {
+  const f = await fixture(t, { temperature: [{ ...temperatureRule, targetMode: 'follow', minimumIntervalMinutes: 30 }] });
+  await f.engine.tick();
+  await f.engine.setRoomTarget('thermostat', { ruleId: 'rooms', value: 23 });
+  await f.engine.tick();
+  f.noAck();
+  await f.engine.control({ id: 'rooms', action: 'pause' });
+  const restored = f.commands.at(-1).target_temperature_low;
+  const writes = f.commands.length;
+  await f.engine.control({ id: 'rooms', action: 'resume' });
+  await f.engine.control({ id: 'rooms', action: 'resume' });
+  assert.equal(f.rule('rooms').desiredTemperature, 23);
+  assert.equal(f.commands.length, writes);
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: restored }, 'A');
+  await f.engine.tick();
+  assert.equal(f.commands.length, writes + 1);
+  assert.equal(f.commands.at(-1).target_temperature_low, 24.5);
+  await f.engine.control({ id: 'rooms', action: 'resume' });
+  await f.engine.tick();
+  assert.equal(f.commands.length, writes + 1, 'Unconfirmed compensation is not resent');
+});
+
+test('temperature Resume keeps sensor, connection, Eco and lock prerequisites', async (t) => {
+  for (const blocked of ['sensor', 'connection', 'eco', 'lock']) {
+    await t.test(blocked, async (t) => {
+      const f = await fixture(t, { temperature: [{ ...temperatureRule, minimumIntervalMinutes: 30 }] });
+      await f.engine.tick();
+      await f.engine.setRoomTarget('thermostat', { ruleId: 'rooms', value: 23 });
+      await f.engine.tick();
+      await f.engine.control({ id: 'rooms', action: 'pause' });
+      await f.engine.tick();
+      if (blocked === 'sensor') f.source('room').stale = true;
+      if (blocked === 'connection') f.accounts[0].observing = false;
+      if (blocked === 'eco') f.dashboard.update('T', 'Thermostat', { eco_mode: true }, 'A');
+      if (blocked === 'lock') f.dashboard.update('T', 'Thermostat', { temperature_lock: true }, 'A');
+      const writes = f.commands.length;
+      await f.engine.control({ id: 'rooms', action: 'resume' });
+      assert.equal(f.rule('rooms').desiredTemperature, 23);
+      assert.equal(f.commands.length, writes);
+      assert.equal(f.rule('rooms').phase, 'waiting');
+    });
+  }
+});
+
+test('temperature Resume gives only the current winning group an immediate adjustment', async (t) => {
+  const rules = windowRules().map((rule) => ({ ...rule, minimumIntervalMinutes: 30 }));
+  const f = await fixture(t, { temperature: rules });
+  await f.engine.tick();
+  await f.engine.setRoomTarget('thermostat', { ruleId: 'night', value: 23 });
+  await f.engine.tick();
+  await f.engine.control({ id: 'night', action: 'pause' });
+  await f.engine.tick();
+  const writes = f.commands.length;
+  await f.engine.control({ id: 'day', action: 'resume' });
+  assert.equal(f.commands.length, writes + 1);
+  assert.equal(f.rule('night').desiredTemperature, 23);
+  assert.equal(f.rule('day').phase, 'scheduled');
+  await f.engine.tick();
+  f.source('room').temperature = 24;
+  f.advance(5 * minute);
+  await f.engine.tick();
+  assert.equal(f.rule('day').temperatureControl, 'interval');
+  assert.equal(f.commands.length, writes + 1, 'The next scheduled group does not inherit a Resume bypass');
 });
