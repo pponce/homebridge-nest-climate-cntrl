@@ -1,4 +1,11 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.19
+
+**Clear separation between rule selection and card content.**
+
+- Temperature, room-fan and occupancy cards keep their tinted title area inset from the outer selection outline in both dashboard hosts, on desktop and mobile.
+- The purple outline identifies the rule selected for the Summary / Settings pane. The separate **Active** badge identifies a rule currently in effect.
+
 ## v0.6.18
 
 **Compact rule selection with a dedicated Summary / Settings pane.**

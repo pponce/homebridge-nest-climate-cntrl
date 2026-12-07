@@ -731,7 +731,7 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 .rule-collection > .section-heading { margin: 0 0 14px; padding: 0; }
 .rule-collection > .section-heading h3 { font-size: 16px; }
 #rule-list, #rule-list.fan-rule-list { display: flex; flex-direction: column; gap: 10px; overflow: visible; }
-.rule-card { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); min-width: 0; }
+.rule-card { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); min-width: 0; padding: 6px; }
 .rule-card:has(.rule-item[aria-pressed="true"]) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .rule-card .rule-item { display: block; min-width: 0; max-width: none; width: 100%; margin: 0; padding: 12px 9px; border: 0; border-radius: 10px; }
 .rule-card .rule-item strong { font-size: 13px; margin-bottom: 8px; }
