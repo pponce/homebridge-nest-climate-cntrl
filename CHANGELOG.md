@@ -1,7 +1,11 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
-## Unreleased
+## v0.6.20
 
-- Resuming temperature automation retains the last desired room temperature and permits one immediate sensor-based Nest target adjustment. Further automatic adjustments use the configured minimum interval. Fixed rules use their saved target; Nest confirmation, sensor availability and rule eligibility checks still apply.
+**Resume temperature control at the last desired room temperature.**
+
+- Resume retains a Follow rule’s last desired room temperature and permits one immediate sensor-based Nest target adjustment within the configured adjustment limit. Fixed rules use their saved room target.
+- Further automatic adjustments follow the normal minimum update interval. Repeated Resume requests on a running rule do not bypass that interval, and other scheduled groups receive no deferred bypass.
+- Current sensor readings, Nest connectivity, target confirmation, Eco, temperature locks, rule windows, occupancy conditions and priority still determine whether control can run. Pending restoration and compensation commands are not repeated.
 
 ## v0.6.19
 
