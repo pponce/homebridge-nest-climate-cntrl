@@ -1757,7 +1757,7 @@ function renderRuleStatuses() {
     const engine = state.status?.automation;
     const current = engine?.rules?.find((entry) => entry.id === rule.id);
     const saved = state.envelope?.config?.rules?.[ruleKey[rule.kind]]?.find((entry) => entry.id === rule.id);
-    const changed = JSON.stringify(rule) !== JSON.stringify(saved);
+    const changed = state.dirty && JSON.stringify(rule) !== JSON.stringify(saved);
     const enabledChange = Boolean(rule.enabled) !== Boolean(saved?.enabled);
     const live = state.live && engine?.available && !engine.error && Boolean(current);
     const enabled = card.querySelector('[data-rule-enabled]');
@@ -1779,7 +1779,8 @@ function renderRuleStatuses() {
     const facts = $('rule-summary').querySelector('.rule-summary-facts');
     if (facts) facts.replaceChildren(...ruleCardFacts(rule, current).map((text) => el('p', text)));
     const reason = $('rule-summary').querySelector('.rule-summary-reason');
-    if (reason) reason.textContent = live ? current.reason || '' : 'Execution status unavailable. Refresh after the bridge connects.';
+    if (reason) reason.textContent = !saved ? 'Save this rule to apply its settings.' : !saved.enabled ? 'Rule is disabled.' :
+      live ? current.reason || '' : 'Execution status unavailable. Refresh after the bridge connects.';
     updateRuleActions($('rule-summary'), rule, current, live);
   }
 }

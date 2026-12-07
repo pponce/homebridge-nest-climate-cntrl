@@ -11,7 +11,7 @@ Implement the selected Summary / Settings mockup: compact selectable rules with 
 - Branch: feature/rule-summary-settings.
 - Workspace: /workspace/scratch/3ab0ef70b540/homebridge-nest-climate-cntrl.
 - Local Git is a partial synthetic snapshot, not remote ancestry. Publish explicit changed paths using connector Git tree/commit/ref operations. Never push local ancestry.
-- This task implements the selected design. Version and release marker remain unchanged; no GitHub release or npm publication is part of this checkpoint.
+- This task implements the selected design. The maintainer subsequently requested a GitHub release with release notes/changelog and an npm publication script. Version 0.6.18 and the release marker are prepared. Never publish npm from the agent.
 
 ## Decisions
 
@@ -29,4 +29,6 @@ Implement the selected Summary / Settings mockup: compact selectable rules with 
 - Shared browser scenarios cover both application hosts, desktop pane placement, compact card contents, named quick actions, pending enablement, selection, Summary/Settings keyboard navigation, polling and edit retention, invalid input guards, occupancy overrides, mobile layout and new-rule setup.
 - Existing editor checks use a shared helper to select a rule and open Settings. Existing priority scenarios still exercise mouse, touch and keyboard ordering.
 - Local Chromium is unavailable. Open a draft PR and run the full existing browser and Node/Homebridge compatibility workflows. Resolve failures before reporting readiness.
-- Persist final CI results and PR URL here. No implementation blockers identified yet; browser validation is pending.
+- PR #48: https://github.com/pponce/homebridge-nest-climate-cntrl/pull/48. Initial compatibility matrix and server/package checks passed. Full browser validation is running.
+- Validate the final v0.6.18 candidate, advance main only when green, then verify the GitHub release tag, notes and all assets. Return maintenance/publish-0.6.18.sh in a complete brace block.
+- Publisher SHA256: 8a906335b2e3c618194bc3607236dfbcc704f0c6d498acf6fc158050b3c17d05.

@@ -1,5 +1,7 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
-## Unreleased
+## v0.6.18
+
+**Compact rule selection with a dedicated Summary / Settings pane.**
 
 - Select temperature, room-fan and occupancy rules from compact cards beside a dedicated detail pane. Cards show saved enablement, execution status, pending changes and quick Enable/Disable and Pause/Resume actions.
 - Use **Summary** for the selected rule’s target, readings, conditions and execution reason, or **Settings** for its complete configuration. Switching views preserves edits; new rules open in Settings. On phones, the detail pane follows the rule list.

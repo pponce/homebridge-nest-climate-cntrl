@@ -96,6 +96,7 @@ export async function checkRuleCards(page, output, label) {
       await summaryTab.focus(); await page.keyboard.press('ArrowRight');
       assert.equal(await settingsTab.getAttribute('aria-selected'), 'true');
       assert.equal(await page.locator('#rule-detail > #rule-editor').isVisible(), true);
+      assert.equal(await card(rule.id).locator('.rule-card-note').innerText(), '', 'Viewing Settings does not announce unsaved edits');
       assert.equal(await card(rule.id).getByRole('button', { name: 'Resume: ' + rule.name, exact: true }).isVisible(), true, 'Quick actions remain visible in Settings');
       await card(rule.id).locator('.rule-item').click();
       assert.equal(await settingsTab.getAttribute('aria-selected'), 'true', 'Selecting the same card keeps the current view');
