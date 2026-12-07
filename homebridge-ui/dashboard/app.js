@@ -50,7 +50,7 @@ document.querySelectorAll('[data-icon]').forEach((node) => node.replaceChildren(
 const state = {
   session: null, envelope: null, config: null, dirty: false, saving: false, live: false, heating: null, restarting: false, restartMessage: '', sensorSetupBusy: false,
   status: { accounts: [], devices: [] }, external: { sources: [], bridges: [] },
-  page: 'overview', sourceFilter: 'all', ruleKind: 'temperature', ruleId: null, ruleExpanded: false, discovering: false,
+  page: 'overview', sourceFilter: 'all', ruleKind: 'temperature', ruleId: null, ruleView: 'summary', discovering: false,
 };
 const ruleKey = { temperature: 'temperature', presence: 'occupancy', fan: 'fans' };
 const ruleCommands = new Set();
@@ -1574,7 +1574,7 @@ function setFanRuleOrder(items) {
   items.forEach((rule, index) => { rule.priority = items.length - index; });
 }
 function moveFanRule(id, index, focus = 'handle') {
-  if (state.saving || state.restarting) return;
+  if (state.saving || state.restarting || !canCloseRuleEditor()) return;
   const items = orderedFanRules(); const from = items.findIndex((rule) => rule.id === id);
   if (from < 0 || index < 0 || index >= items.length || from === index) return;
   const [rule] = items.splice(from, 1); items.splice(index, 0, rule);
@@ -1588,16 +1588,6 @@ let fanDrag = null;
 function cancelFanDrag() {
   if (!fanDrag) return;
   const drag = fanDrag; fanDrag = null;
-  if (drag.expanded) {
-    state.ruleExpanded = true; $('rule-editor').hidden = false;
-    const card = [...$('rule-list').children].find((node) => node.dataset.ruleId === state.ruleId);
-    const item = card?.querySelector('.rule-item');
-    if (item) {
-      item.setAttribute('aria-expanded', 'true'); item.setAttribute('aria-pressed', 'true');
-      item.querySelector('.rule-expand-label').replaceChildren(document.createTextNode('Collapse settings'), icon('down'));
-      card.querySelector('.rule-quick-actions').hidden = true;
-    }
-  }
   cancelAnimationFrame(drag.frame);
   drag.handle.closest('.fan-rule-row')?.classList.remove('dragging');
   $('rule-list').querySelectorAll('.drop-before, .drop-after').forEach((row) => row.classList.remove('drop-before', 'drop-after'));
@@ -1624,17 +1614,8 @@ function scrollFanDrag() {
 function startFanDrag(event, rule, handle) {
   if (event.button !== 0 || !event.isPrimary || state.saving || state.restarting || rules().length < 2) return;
   if (!canCloseRuleEditor()) return;
-  const expanded = state.ruleExpanded;
-  if (state.ruleExpanded) {
-    state.ruleExpanded = false; $('rule-editor').hidden = true;
-    for (const item of $('rule-list').querySelectorAll('.rule-item')) {
-      item.setAttribute('aria-expanded', 'false'); item.setAttribute('aria-pressed', 'false');
-      const label = item.querySelector('.rule-expand-label'); label.replaceChildren(document.createTextNode('Edit rule'), icon('down'));
-    }
-    for (const actions of $('rule-list').querySelectorAll('.rule-quick-actions')) actions.hidden = false;
-  }
   cancelFanDrag();
-  fanDrag = { id: rule.id, pointerId: event.pointerId, handle, startY: event.clientY, y: event.clientY, moving: false, expanded };
+  fanDrag = { id: rule.id, pointerId: event.pointerId, handle, startY: event.clientY, y: event.clientY, moving: false };
   handle.setPointerCapture(event.pointerId);
 }
 document.addEventListener('pointermove', (event) => {
@@ -1688,18 +1669,19 @@ function newRule() {
   const fanItems = state.ruleKind !== 'presence' ? orderedFanRules() : null;
   ((state.config.rules ??= {})[ruleKey[state.ruleKind]] ??= []).push(rule);
   if (fanItems) setFanRuleOrder([...fanItems, rule]);
-  state.ruleId = rule.id; state.ruleExpanded = true; markDirty(); renderRules();
+  state.ruleId = rule.id; state.ruleView = 'settings'; markDirty(); renderRules();
   $('rule-editor').querySelector('input')?.focus();
 }
 $('new-rule').addEventListener('click', newRule);
 document.querySelectorAll('[data-kind]').forEach((tab) => {
   tab.addEventListener('click', () => {
     if (!canCloseRuleEditor()) return;
-    state.ruleKind = tab.dataset.kind; state.ruleId = null; state.ruleExpanded = false; renderRules();
+    state.ruleKind = tab.dataset.kind; state.ruleId = null; state.ruleView = 'summary'; renderRules();
   });
   tab.addEventListener('keydown', (event) => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const tabs = [...document.querySelectorAll('[data-kind]')]; const index = tabs.indexOf(tab); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; tabs[next].click(); tabs[next].focus(); });
 });
 function canCloseRuleEditor() {
+  if (state.ruleView !== 'settings') return true;
   const invalid = [...$('rule-editor').querySelectorAll('input')].find((input) => !input.checkValidity());
   if (!invalid) return true;
   invalid.reportValidity();
@@ -1718,7 +1700,7 @@ function ruleCardFacts(rule, current) {
     facts.push(thermostat + ' · ' + inputs + ' · ' + (rule.aggregation === 'single' ? 'Single sensor' : 'Equal average'));
     facts.push(temperatureTargetMode(rule) === 'fixed' ? 'Fixed room target ' + formatTemp(rule.desiredTemperature) : 'Follow thermostat and schedule');
     facts.push('Measured room ' + (live ? formatTemp(report.average) : 'unavailable') +
-      ' · Current room target ' + (state.live && Number.isFinite(current?.desiredTemperature) ? formatTemp(current.desiredTemperature) : 'unavailable'));
+      ' · Current room target ' + (state.live && state.status.automation?.available && !state.status.automation.error && Number.isFinite(current?.desiredTemperature) ? formatTemp(current.desiredTemperature) : 'unavailable'));
   } else if (rule.kind === 'fan') {
     const fan = normalizeFanRule(rule);
     const availableSources = sources();
@@ -1738,6 +1720,37 @@ function ruleCardFacts(rule, current) {
   if (rule.kind !== 'presence') facts.push(windowSummary(rule.window));
   return facts;
 }
+function ruleQuickActions(rule, actions) {
+  const host = el('div', undefined, 'rule-quick-actions');
+  for (const [action, label] of actions) {
+    const control = button(label, () => {
+      if (action !== 'enable') return ruleCommand(rule.id, action);
+      if (rule.id === state.ruleId && !canCloseRuleEditor()) return;
+      rule.enabled = !rule.enabled; markDirty();
+      if (rule.id === state.ruleId && $('rule-editor').childElementCount) renderRuleEditor();
+      renderRuleStatuses();
+    }, 'button ' + (action === 'resume' ? 'primary' : 'secondary'));
+    control.dataset.ruleAction = action; host.append(control);
+  }
+  return host;
+}
+function updateRuleActions(host, rule, current, live) {
+  const paused = current?.paused || current?.fanOverrides?.length > 0;
+  const blocked = !live || state.dirty || state.saving || state.sensorSetupBusy || state.restarting || ruleCommands.has(rule.id);
+  for (const control of host.querySelectorAll('[data-rule-action]')) {
+    const action = control.dataset.ruleAction;
+    control.disabled = action === 'enable' ? state.saving || state.restarting : blocked;
+    if (action === 'enable') control.textContent = rule.enabled ? 'Disable' : 'Enable';
+    else {
+      control.hidden = !current?.enabled || (action === 'resume' ? !paused && !current.override :
+        action === 'pause' ? current.paused === true : rule.kind !== 'presence');
+      if (action === 'resume') control.textContent = ruleCommands.has(rule.id) ? 'Resuming…' : 'Resume';
+      if (action === 'pause') control.textContent = ruleCommands.has(rule.id) ? 'Pausing…' : 'Pause';
+    }
+    control.setAttribute('aria-label', control.textContent + ': ' + rule.name);
+    control.title = control.disabled && state.dirty ? 'Save or discard edits first.' : '';
+  }
+}
 function renderRuleStatuses() {
   for (const card of document.querySelectorAll('#rule-list > .rule-card')) {
     const rule = rules().find((entry) => entry.id === card.dataset.ruleId); if (!rule) continue;
@@ -1745,91 +1758,110 @@ function renderRuleStatuses() {
     const current = engine?.rules?.find((entry) => entry.id === rule.id);
     const saved = state.envelope?.config?.rules?.[ruleKey[rule.kind]]?.find((entry) => entry.id === rule.id);
     const changed = JSON.stringify(rule) !== JSON.stringify(saved);
-    const enabledChange = rule.enabled !== saved?.enabled;
+    const enabledChange = Boolean(rule.enabled) !== Boolean(saved?.enabled);
     const live = state.live && engine?.available && !engine.error && Boolean(current);
+    const enabled = card.querySelector('[data-rule-enabled]');
+    enabled.textContent = saved?.enabled ? 'Enabled' : 'Disabled';
     const status = card.querySelector('[data-rule-status]');
     const paused = current?.paused || current?.fanOverrides?.length > 0;
-    status.textContent = enabledChange ? rule.enabled ? 'Enable pending save' : 'Disabled draft' : !rule.enabled ? 'Disabled' :
-      !live ? 'Status unavailable' : paused ? 'Paused' : current.phase?.replace(/^./, (letter) => letter.toUpperCase()) || 'Waiting';
-    status.className = 'status-pill ' + (changed || !live || paused ? 'warn' : current?.phase === 'active' && rule.enabled ? 'good' : 'neutral');
-    status.title = current?.reason || 'Save changes to apply this rule.';
-    const facts = card.querySelector('.rule-card-facts');
-    facts.replaceChildren(...ruleCardFacts(rule, current).map((text) => el('p', text)));
-    card.querySelector('.rule-card-reason').textContent = rule.enabled && live ? current.reason || '' : '';
+    status.hidden = !saved?.enabled;
+    status.textContent = !live ? 'Status unavailable' : paused ? 'Paused' : current.phase?.replace(/^./, (letter) => letter.toUpperCase()) || 'Waiting';
+    status.className = 'status-pill ' + (!live || paused ? 'warn' : current?.phase === 'active' ? 'good' : 'neutral');
+    status.title = current?.reason || '';
     const note = card.querySelector('.rule-card-note');
-    note.textContent = changed ? 'Unsaved changes · Save changes to apply.' : state.dirty ? 'Save or discard edits before using immediate controls.' : '';
-    const blocked = !live || state.dirty || state.saving || state.sensorSetupBusy || state.restarting || ruleCommands.has(rule.id);
-    for (const control of card.querySelectorAll('[data-rule-action]')) {
-      const action = control.dataset.ruleAction;
-      control.disabled = action === 'enable' ? state.saving || state.restarting : blocked;
-      if (action === 'enable') control.textContent = rule.enabled ? 'Disable' : 'Enable';
-      else {
-        control.hidden = !current?.enabled || (action === 'resume' ? !paused && !current.override :
-          action === 'pause' ? current.paused === true : rule.kind !== 'presence');
-        if (action === 'resume') control.textContent = ruleCommands.has(rule.id) ? 'Resuming…' : 'Resume';
-        if (action === 'pause') control.textContent = ruleCommands.has(rule.id) ? 'Pausing…' : 'Pause';
-      }
-      control.setAttribute('aria-label', control.textContent + ': ' + rule.name);
-      control.title = control.disabled && state.dirty ? 'Save or discard edits first.' : '';
-    }
+    note.textContent = enabledChange ? rule.enabled ? 'Enable pending save' : 'Disable pending save' : changed ? 'Unsaved changes' : '';
+    updateRuleActions(card, rule, current, live);
+    if (rule.id !== state.ruleId) continue;
+    $('rule-detail-name').textContent = rule.name;
+    $('rule-detail-badges').replaceChildren(enabled.cloneNode(true), status.cloneNode(true));
+    $('rule-detail-note').textContent = changed ? 'Unsaved changes · Save changes to apply.' :
+      state.dirty ? 'Save or discard edits before using immediate controls.' : '';
+    const facts = $('rule-summary').querySelector('.rule-summary-facts');
+    if (facts) facts.replaceChildren(...ruleCardFacts(rule, current).map((text) => el('p', text)));
+    const reason = $('rule-summary').querySelector('.rule-summary-reason');
+    if (reason) reason.textContent = live ? current.reason || '' : 'Execution status unavailable. Refresh after the bridge connects.';
+    updateRuleActions($('rule-summary'), rule, current, live);
   }
+}
+function renderRuleView() {
+  const settings = state.ruleView === 'settings';
+  $('rule-summary').hidden = settings;
+  $('rule-editor').hidden = !settings;
+  for (const tab of document.querySelectorAll('[data-rule-view]')) {
+    const selected = tab.dataset.ruleView === state.ruleView;
+    tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
+  }
+}
+for (const tab of document.querySelectorAll('[data-rule-view]')) {
+  tab.addEventListener('click', () => {
+    if (tab.dataset.ruleView === state.ruleView || !canCloseRuleEditor()) return;
+    state.ruleView = tab.dataset.ruleView;
+    if (state.ruleView === 'settings' && !$('rule-editor').childElementCount) renderRuleEditor();
+    renderRuleView(); renderRulePreview();
+  });
+  tab.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? $('rule-summary-tab') : event.key === 'End' ? $('rule-settings-tab') :
+      tab === $('rule-summary-tab') ? $('rule-settings-tab') : $('rule-summary-tab');
+    next.click();
+    if (next.getAttribute('aria-selected') === 'true') next.focus();
+  });
 }
 function renderRules() {
   cancelFanDrag();
-  const editor = $('rule-editor');
-  if (!state.config) { editor.hidden = false; empty(editor, 'Configuration unavailable.', 'Refresh after the plugin has started.', 'rules'); return; }
+  const editor = $('rule-editor'); const summary = $('rule-summary');
+  if (!state.config) {
+    $('rule-detail-header').hidden = true; $('rule-view-tabs').hidden = true;
+    editor.hidden = true; summary.hidden = false;
+    empty(summary, 'Configuration unavailable.', 'Refresh after the plugin has started.', 'rules'); return;
+  }
   document.querySelectorAll('[data-kind]').forEach((tab) => { const active = tab.dataset.kind === state.ruleKind; tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1; });
   document.querySelectorAll('[data-count]').forEach((node) => { node.textContent = rules(node.dataset.count).length; });
   $('rule-list-title').textContent = { temperature: 'Temperature rules', presence: 'Occupancy rules', fan: 'Room fan rules' }[state.ruleKind];
   const ordered = state.ruleKind !== 'presence';
   const items = ordered ? orderedFanRules() : rules();
-  if (!items.some((rule) => rule.id === state.ruleId)) { state.ruleId = null; state.ruleExpanded = false; }
+  if (!items.some((rule) => rule.id === state.ruleId)) { state.ruleId = items[0]?.id || null; state.ruleView = 'summary'; }
   $('rule-order-help').hidden = !ordered || !items.length;
   $('rule-order-status').textContent = '';
   $('rule-list').classList.toggle('fan-rule-list', ordered);
-  // Keep one editor element and move it inside the expanded card. Polling updates
-  // only summaries and runtime evidence, preserving in-progress edits and focus.
-  editor.remove(); editor.replaceChildren(); editor.hidden = true;
   $('rule-list').replaceChildren();
   for (const [index, rule] of items.entries()) {
-    const expanded = state.ruleExpanded && rule.id === state.ruleId;
     const item = button('', () => {
-      if (!canCloseRuleEditor()) return;
-      state.ruleExpanded = !(state.ruleId === rule.id && state.ruleExpanded); state.ruleId = rule.id;
-      renderRules();
+      if (state.ruleId === rule.id || !canCloseRuleEditor()) return;
+      state.ruleId = rule.id; state.ruleView = 'summary'; renderRules();
       [...$('rule-list').querySelectorAll('.rule-item')].find((node) => node.dataset.ruleId === rule.id)?.focus({ preventScroll: true });
     }, 'rule-item');
     item.dataset.ruleId = rule.id;
     item.append(el('strong', rule.name));
-    const status = el('span', undefined, 'status-pill'); status.dataset.ruleStatus = rule.id; item.append(status);
-    const affordance = el('span', expanded ? 'Collapse settings' : 'Edit rule', 'rule-expand-label'); affordance.append(icon('down')); item.append(affordance);
-    item.setAttribute('aria-expanded', String(expanded)); item.setAttribute('aria-pressed', String(expanded));
-    item.setAttribute('aria-controls', 'rule-editor');
+    const badges = el('span', undefined, 'rule-card-badges');
+    const enabled = el('span', undefined, 'status-pill neutral'); enabled.dataset.ruleEnabled = rule.id;
+    const status = el('span', undefined, 'status-pill'); status.dataset.ruleStatus = rule.id;
+    badges.append(enabled, status); item.append(badges);
+    item.setAttribute('aria-pressed', String(rule.id === state.ruleId));
+    item.setAttribute('aria-controls', 'rule-detail');
     const card = ordered ? fanRuleRow(rule, index, items.length, item) : el('article');
     if (!ordered) card.append(item);
     card.classList.add('rule-card'); card.dataset.ruleId = rule.id;
-    const details = el('div', undefined, 'rule-card-summary');
-    details.append(el('div', undefined, 'rule-card-facts'), el('p', undefined, 'rule-card-reason'), el('p', undefined, 'rule-card-note'));
-    const actions = el('div', undefined, 'rule-quick-actions'); actions.hidden = expanded;
-    for (const [action, label] of [['enable', 'Enable'], ['resume', 'Resume'], ['pause', 'Pause'],
-      ...(rule.kind === 'presence' ? [['home', 'Force Home · 1 hour'], ['away', 'Force Away · 1 hour']] : [])]) {
-      const control = button(label, () => {
-        if (action !== 'enable') return ruleCommand(rule.id, action);
-        rule.enabled = !rule.enabled; markDirty(); renderRuleStatuses();
-      }, 'button ' + (action === 'resume' ? 'primary' : 'secondary'));
-      control.dataset.ruleAction = action; actions.append(control);
-    }
-    details.append(actions); card.append(details); $('rule-list').append(card);
-    if (expanded) { editor.hidden = false; card.append(editor); }
+    const actions = ruleQuickActions(rule, [['enable', 'Enable'], ['resume', 'Resume'], ['pause', 'Pause']]);
+    card.append(el('p', undefined, 'rule-card-note'), actions); $('rule-list').append(card);
   }
-  if (editor.hidden) $('rule-list').after(editor);
+  $('rule-detail-header').hidden = !items.length; $('rule-view-tabs').hidden = !items.length;
+  summary.replaceChildren(); editor.replaceChildren(); rulePickers = [];
   if (!items.length) {
     $('rule-list').append(el('p', 'No rules yet. Add one to get started.', 'small-note'));
-    editor.hidden = false;
-    empty(editor, 'Create your first rule', 'Choose inputs and conditions, then enable and save the rule when ready.',
+    state.ruleView = 'summary'; renderRuleView();
+    empty(summary, 'Create your first rule', 'Choose inputs and conditions, then enable and save the rule when ready.',
       state.ruleKind === 'fan' ? 'fan' : state.ruleKind === 'presence' ? 'home' : 'thermometer', button('Create rule', newRule, 'button primary'));
-  } else if (state.ruleExpanded) renderRuleEditor();
-  renderRuleStatuses();
+    return;
+  }
+  summary.append(el('div', undefined, 'rule-summary-facts'), el('p', undefined, 'rule-summary-reason'));
+  const rule = selectedRule();
+  if (rule.kind === 'presence') summary.append(ruleQuickActions(rule, [['home', 'Force Home · 1 hour'], ['away', 'Force Away · 1 hour']]));
+  // Keep Settings mounted when switching views; polling changes only status and
+  // summary nodes so edits, input searches and field focus remain intact.
+  if (state.ruleView === 'settings') renderRuleEditor();
+  renderRuleView(); renderRuleStatuses();
 }
 function editorSection(host, number, title, description) {
   const section = el('section', undefined, 'editor-section'); const heading = el('h4'); heading.append(el('span', number, 'step-number'), document.createTextNode(title)); section.append(heading, el('p', description)); host.append(section); return section;

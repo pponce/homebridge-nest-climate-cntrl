@@ -1,4 +1,10 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## Unreleased
+
+- Select temperature, room-fan and occupancy rules from compact cards beside a dedicated detail pane. Cards show saved enablement, execution status, pending changes and quick Enable/Disable and Pause/Resume actions.
+- Use **Summary** for the selected rule’s target, readings, conditions and execution reason, or **Settings** for its complete configuration. Switching views preserves edits; new rules open in Settings. On phones, the detail pane follows the rule list.
+- Temperature and fan priority ordering supports drag handles, keyboard shortcuts and move buttons while keeping the selected rule’s settings in the detail pane. Enable/Disable and ordering changes apply through Save; immediate controls require saved settings and available automation.
+
 ## v0.6.17
 
 **Manage climate rules from compact, expandable cards.**

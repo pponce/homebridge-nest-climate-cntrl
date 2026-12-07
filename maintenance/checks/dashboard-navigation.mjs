@@ -79,12 +79,14 @@ export async function checkCompactNavigation(page, output, label) {
 
 
 
-// Editor-focused scenarios explicitly open a saved rule; card scenarios test the collapsed default.
+// Editor scenarios select a rule and switch the separate detail pane to Settings.
 export async function openFirstRule(page) {
   const rule = page.locator('#rule-list .rule-item').first();
   await rule.waitFor({ state: 'visible' });
-  if (await rule.getAttribute('aria-expanded') !== 'true') await rule.click();
+  await openRule(rule);
 }
 export async function openRule(item) {
-  if (await item.getAttribute('aria-expanded') !== 'true') await item.click();
+  if (await item.getAttribute('aria-pressed') !== 'true') await item.click();
+  const settings = item.page().locator('#rule-settings-tab');
+  if (await settings.getAttribute('aria-selected') !== 'true') await settings.click();
 }
