@@ -3575,10 +3575,18 @@ test('temperature Resume keeps sensor, connection, Eco and lock prerequisites', 
       await f.engine.tick();
       await f.engine.control({ id: 'rooms', action: 'pause' });
       await f.engine.tick();
-      if (blocked === 'sensor') f.source('room').stale = true;
-      if (blocked === 'connection') f.accounts[0].observing = false;
-      if (blocked === 'eco') f.dashboard.update('T', 'Thermostat', { eco_mode: true }, 'A');
-      if (blocked === 'lock') f.dashboard.update('T', 'Thermostat', { temperature_lock: true }, 'A');
+      if (blocked === 'sensor') {
+        f.source('room').stale = true;
+      }
+      if (blocked === 'connection') {
+        f.accounts[0].observing = false;
+      }
+      if (blocked === 'eco') {
+        f.dashboard.update('T', 'Thermostat', { eco_mode: true }, 'A');
+      }
+      if (blocked === 'lock') {
+        f.dashboard.update('T', 'Thermostat', { temperature_lock: true }, 'A');
+      }
       const writes = f.commands.length;
       await f.engine.control({ id: 'rooms', action: 'resume' });
       assert.equal(f.rule('rooms').desiredTemperature, 23);
