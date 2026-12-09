@@ -204,5 +204,10 @@
     "lines": 95,
     "branches": 90,
     "functions": 90
+  },
+  "src/heating-tuning.js": {
+    "lines": 95,
+    "branches": 88,
+    "functions": 100
   }
 }
