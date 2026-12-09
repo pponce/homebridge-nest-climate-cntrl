@@ -389,7 +389,7 @@ export class HeatingResponse {
     const ready = fresh && minutes >= 30 && samples.length >= 30 && spread <= 0.5 && consistent >= 0.75;
     // A live warning always describes the current saved rule and current desired target.
     const current = latest?.length === 10 && validTarget(rule.desiredTemperature) ?
-      [...latest.slice(0, 5), rule.desiredTemperature, ...settings(rule), latest[8], latest[9]] : null;
+        [...latest.slice(0, 5), rule.desiredTemperature, ...settings(rule), latest[8], latest[9]] : null;
     const calculation = fresh ? compensation(current, scale) : null;
     return { samples: samples.length, minutes, offset, spread, consistent, ready, fresh, scale: scale ?? null,
       blockedMinutes, calculation, sustained: fresh && blockedMinutes >= 30,
@@ -452,8 +452,8 @@ export class HeatingResponse {
       meanErrorChange: comparable ? after.meanAbsoluteError - before.meanAbsoluteError : null,
       reason: comparison.status === 'settingsChanged' ? 'Comparison stopped because rule limits changed again.' :
         before.minutes < 60 ? 'Insufficient baseline: fewer than 60 observed minutes with this rule controlling.' :
-          !comparable ? 'Collecting matching observed time under the applied settings.' :
-            'Equal observed durations compared; weather, sunlight, occupancy and room targets may differ.',
+            !comparable ? 'Collecting matching observed time under the applied settings.' :
+              'Equal observed durations compared; weather, sunlight, occupancy and room targets may differ.',
     };
   }
 
@@ -542,8 +542,8 @@ export class HeatingResponse {
       if (recommendation) {
         recommendation.id = digest([rule.id, fingerprint(rule, options), stage, recommendation,
           stage === 'learned' ? evidence : stage === 'sensor' ?
-          [sensors.offset, sensors.spread, Math.floor(sensors.minutes / 30), sensors.scale, rule.desiredTemperature] :
-          [sensors.scale, rule.desiredTemperature]]);
+              [sensors.offset, sensors.spread, Math.floor(sensors.minutes / 30), sensors.scale, rule.desiredTemperature] :
+              [sensors.scale, rule.desiredTemperature]]);
       }
     }
     return {
