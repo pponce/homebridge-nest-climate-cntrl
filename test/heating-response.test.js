@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { heatingTarget } from '../src/heating-tuning.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -113,7 +115,7 @@ test('many cycles in one day do not bypass the observation period', async (t) =>
   assert.equal(f.view().learned, null);
 });
 
-test('consistent long histories increase confidence; inconsistent room offsets withhold learned guidance', async (t) => {
+test('consistent histories increase confidence; variable offsets retain the limit while learning interval guidance', async (t) => {
   const f = await fixture(t);
   f.train(6);
   assert.equal(f.view().learned.confidence, 'Higher');
@@ -122,11 +124,11 @@ test('consistent long histories increase confidence; inconsistent room offsets w
     f.cycle(epoch + (6 + d) * DAY, 1.5);
     f.cycle(epoch + (6 + d) * DAY + 2 * 60 * MINUTE, -1.5);
   }
-  assert.equal(f.view().learned, null);
-  assert.match(f.view().reason, /vary too much/);
+  assert.equal(f.view().learned.maximumOffset, f.rule.maximumOffset);
+  assert.match(f.view().learned.reason, /vary too much/);
 });
 
-test('reordering sensors keeps history; changing sensors, targets or heating type starts again', async (t) => {
+test('sensor reordering and room-target changes keep history; sensor and heating-type changes start again', async (t) => {
   const f = await fixture(t);
   f.train();
   f.rule.sourceIds.reverse();
@@ -140,7 +142,7 @@ test('reordering sensors keeps history; changing sensors, targets or heating typ
   f.cycle(epoch + 3 * DAY);
   assert.equal(f.view().evidence.cycles, 1);
   f.rule.desiredTemperature = 22;
-  assert.equal(f.view().evidence.cycles, 0);
+  assert.equal(f.view().evidence.cycles, 1);
   f.cycle(epoch + 4 * DAY);
   f.options.heatingType = 'radiantFloor';
   assert.equal(f.view().evidence.cycles, 0);
@@ -244,7 +246,7 @@ test('storage failure is visible and recoverable; malformed history starts a new
   f.history.file = file;
   await f.history.persist(true);
   assert.equal(f.history.error, null);
-  for (const data of ['broken', JSON.stringify({ version: 2, records: [] }), JSON.stringify({ version: 1, records: [{}] })]) {
+  for (const data of ['broken', JSON.stringify({ version: 3, records: [] }), JSON.stringify({ version: 1, records: [{}] })]) {
     await fs.writeFile(file, data);
     const restored = new HeatingResponse({ directory: f.directory, now: f.now });
     await restored.start();
@@ -360,4 +362,233 @@ test('a radiant room can first warm after the initial settling window without lo
   }
   assert.equal(f.view().evidence.cycles, 1);
   assert.ok(f.view().evidence.responseDelayMinutes >= 45);
+});
+
+
+
+test('completed cycles survive daily target changes and retain the target and overshoot for each cycle', async (t) => {
+  const f = await fixture(t);
+  for (let day = 0; day < 3; day++) {
+    for (let cycle = 0; cycle < 2; cycle++) {
+      f.rule.desiredTemperature = cycle ? 21.5 : 21;
+      f.cycle(epoch + day * DAY + cycle * 120 * MINUTE);
+    }
+  }
+  assert.equal(f.view().evidence.cycles, 6);
+  assert.ok(f.view().learned);
+  const cycles = f.history.records.get('rooms').cycles;
+  assert.deepEqual(cycles.map((cycle) => cycle.desired), [21, 21.5, 21, 21.5, 21, 21.5]);
+  assert.ok(cycles[0].overshoot > 0.3);
+  assert.equal(cycles[1].overshoot, 0);
+  f.options.scheduleTimeZone = 'America/New_York';
+  assert.equal(f.view().evidence.cycles, 6);
+  await f.history.persist(true);
+  const restored = new HeatingResponse({ directory: f.directory, now: f.now });
+  await restored.start();
+  f.rule.desiredTemperature = 23;
+  assert.equal(restored.snapshot([f.rule], [f.options]).rules[0].evidence.cycles, 6);
+});
+
+test('partial-cycle exclusions persist through waiting readings and restart without erasing completed cycles', async (t) => {
+  const f = await fixture(t);
+  f.cycle(epoch);
+  const start = f.now() + MINUTE;
+  f.sample(start, 20, true);
+  f.rule.desiredTemperature = 22;
+  f.sample(start + MINUTE, 20.1, true);
+  f.sample(start + 2 * MINUTE, 20.2, true);
+  assert.equal(f.view().evidence.cycles, 1);
+  assert.equal(f.view().diagnostics.excluded, 1);
+  assert.match(f.view().diagnostics.lastExcluded.reason, /Desired room temperature/);
+  await f.history.persist(true);
+  const restored = new HeatingResponse({ directory: f.directory, now: f.now });
+  await restored.start();
+  assert.match(restored.snapshot([f.rule], [f.options]).rules[0].diagnostics.lastExcluded.reason, /Desired room temperature/);
+  f.rule.sourceIds = ['different'];
+  f.sample(start + 3 * MINUTE, 20, false);
+  assert.equal(f.view().evidence.cycles, 0);
+  assert.match(f.view().diagnostics.lastReset.reason, /selected sensors/);
+});
+
+test('idle sensor observations detect the Fahrenheit compensation trap and recommend a usable bounded target', async (t) => {
+  const f = await fixture(t);
+  const c = (value) => (value - 32) / 1.8;
+  Object.assign(f.rule, { desiredTemperature: c(72), maximumOffset: 0.5, minimumIntervalMinutes: 30 });
+  Object.assign(f.options, { temperatureScale: 'F', heatingType: 'radiantFloor' });
+  for (let i = 0; i <= 31; i++) {
+    f.sample(epoch + i * MINUTE, c(71.01), false, { physical: c(72.5), target: c(71.6), controlled: true });
+  }
+  const view = f.view();
+  assert.equal(view.evidence.cycles, 0);
+  assert.equal(view.learned, null);
+  assert.equal(view.sensors.sustained, true);
+  assert.equal(view.sensors.calculation.noAdjustment, true);
+  assert.equal(view.sensors.calculation.target * 1.8 + 32, 72);
+  assert.equal(view.sensor.minimumIntervalMinutes, 30);
+  assert.ok(view.starting.maximumOffset > 0.5, 'Fahrenheit starting guidance permits a real temperature step');
+  assert.equal(heatingTarget(c(72), c(72.5), c(71.01), view.sensor.maximumOffset, 'F') * 1.8 + 32, 73);
+  assert.equal(f.rule.maximumOffset, 0.5, 'Observation cannot change saved limits');
+  f.sample(f.now() + 5 * MINUTE, c(71), false, { valid: false });
+  assert.equal(f.view().sensor, null, 'Stale readings cannot produce an actionable suggestion');
+  assert.equal(f.view().sensors.calculation, null);
+});
+
+test('sensor confidence excludes gaps and duplicate readings and reports a capped recommendation', async (t) => {
+  const f = await fixture(t);
+  Object.assign(f.options, { heatingType: 'radiantFloor', temperatureScale: 'C' });
+  for (let i = 0; i < 40; i++) {
+    f.sample(epoch + i * 1000, 20, Boolean(i % 2), { target: i % 2 ? 23 : 22 });
+  }
+  assert.equal(f.view().sensor, null);
+  for (let i = 1; i < 40; i++) {
+    f.sample(epoch + i * 5 * MINUTE, 20, false);
+  }
+  assert.equal(f.view().sensor, null);
+  const start = f.now() + MINUTE;
+  for (let i = 0; i <= 40; i++) {
+    f.sample(start + i * MINUTE, 20, false, { physical: 23 });
+  }
+  assert.ok(f.view().sensor);
+  assert.equal(f.view().sensor.adjustmentLimited, true);
+  assert.equal(f.view().sensor.maximumOffset, 1);
+  assert.ok(f.view().sensor.requiredOffset > f.view().sensor.maximumOffset);
+});
+
+test('legacy matching history migrates without losing cycles and partial restarts remain visible', async (t) => {
+  const f = await fixture(t);
+  f.train();
+  const record = structuredClone(f.history.records.get('rooms'));
+  record.signature = crypto.createHash('sha256').update(JSON.stringify([f.rule.thermostatId, [...f.rule.sourceIds].sort(),
+    'average', f.rule.desiredTemperature, f.options.heatingType, f.options.scheduleTimeZone])).digest('hex');
+  record.samples = record.samples.map((sample) => sample.slice(0, 5));
+  delete record.diagnostics;
+  await fs.writeFile(f.history.file, JSON.stringify({ version: 1, records: [record] }));
+  const restored = new HeatingResponse({ directory: f.directory, now: f.now });
+  await restored.start();
+  assert.equal(restored.snapshot([f.rule], [f.options]).rules[0].evidence.cycles, 6);
+  restored.observe([f.rule], [f.options], new Map());
+  f.rule.desiredTemperature = 22;
+  assert.equal(restored.snapshot([f.rule], [f.options]).rules[0].evidence.cycles, 6);
+  await restored.persist(true);
+  const saved = JSON.parse(await fs.readFile(f.history.file, 'utf8'));
+  assert.equal(saved.version, 2);
+  assert.equal(saved.records[0].cycles[0].desired, 21);
+  saved.records[0].inProgress = true;
+  await fs.writeFile(f.history.file, JSON.stringify(saved));
+  const restarted = new HeatingResponse({ directory: f.directory, now: f.now });
+  await restarted.start();
+  assert.match(restarted.snapshot([f.rule], [f.options]).rules[0].diagnostics.lastExcluded.reason, /Restart/);
+});
+
+test('recommendation comparison measures equal controlled durations and survives restart', async (t) => {
+  const f = await fixture(t);
+  f.options.temperatureScale = 'C';
+  f.rule.maximumOffset = 0.5;
+  for (let i = 0; i <= 60; i++) {
+    f.sample(epoch + i * MINUTE, 20, false, { controlled: true });
+  }
+  const before = structuredClone(f.rule);
+  f.rule.maximumOffset = 1.5;
+  f.history.applied(before, f.rule, 'sensor');
+  assert.equal(f.view().comparison.before.minutes, 60);
+  assert.equal(f.view().comparison.before.belowPercent, 100);
+  const start = f.now();
+  for (let i = 1; i <= 61; i++) {
+    f.sample(start + i * MINUTE, 21, false, { controlled: true });
+  }
+  const comparison = f.view().comparison;
+  assert.equal(comparison.comparable, true);
+  assert.equal(comparison.after.minutes, comparison.before.minutes);
+  assert.equal(comparison.after.belowPercent, 0);
+  assert.equal(comparison.before.limitedPercent, 100);
+  assert.equal(comparison.after.limitedPercent, 0);
+  assert.equal(comparison.meanErrorChange, -1);
+  await f.history.persist(true);
+  const restored = new HeatingResponse({ directory: f.directory, now: f.now });
+  await restored.start();
+  assert.deepEqual(restored.snapshot([f.rule], [f.options]).rules[0].comparison, comparison);
+});
+
+test('comparison excludes disabled observations and gaps, and stops when settings change again', async (t) => {
+  const f = await fixture(t);
+  for (let i = 0; i <= 65; i++) {
+    f.sample(epoch + i * MINUTE, 20, false);
+  }
+  const previous = structuredClone(f.rule);
+  f.rule.maximumOffset = 1;
+  f.history.applied(previous, f.rule, 'starting');
+  assert.equal(f.view().comparison.before.minutes, 0);
+  assert.match(f.view().comparison.reason, /Insufficient baseline/);
+  f.sample(f.now() + 10 * MINUTE, 21, false, { controlled: true });
+  assert.equal(f.view().comparison.after.minutes, 0);
+  f.rule.minimumIntervalMinutes = 20;
+  f.sample(f.now() + MINUTE, 21, false, { controlled: true });
+  assert.equal(f.view().comparison.status, 'settingsChanged');
+  assert.equal(f.view().comparison.comparable, false);
+});
+
+
+test('short invalid observation gaps cannot count toward baseline or sensor confidence', async (t) => {
+  const f = await fixture(t);
+  f.options.temperatureScale = 'C';
+  f.sample(epoch, 20, false, { controlled: true });
+  f.sample(epoch + MINUTE, 20, false, { valid: false });
+  assert.equal(f.view().sensors.fresh, false);
+  f.sample(epoch + 2 * MINUTE, 20, false, { controlled: true });
+  assert.equal(f.view().sensors.minutes, 0);
+  const previous = structuredClone(f.rule);
+  f.rule.maximumOffset = 1;
+  f.history.applied(previous, f.rule, 'sensor');
+  assert.equal(f.view().comparison.before.minutes, 0);
+});
+
+test('sensor suggestion applies to the current Follow room target and changes only the chosen rule limits', async (t) => {
+  const f = await fixture(t);
+  f.options.temperatureScale = 'F';
+  f.options.heatingType = 'radiantFloor';
+  f.rule.targetMode = 'follow';
+  f.rule.maximumOffset = 0.5;
+  f.rule.minimumIntervalMinutes = 30;
+  const file = path.join(f.directory, 'config.json');
+  const savedRule = structuredClone(f.rule);
+  const other = { ...savedRule, id: 'other', thermostatId: 'OTHER' };
+  const block = { platform: 'NestClimateCntrl', devices: [f.options],
+    climateRuleDrafts: { temperature: [savedRule, other], fans: [], occupancy: [] } };
+  await fs.writeFile(file, JSON.stringify({ platforms: [block] }));
+  const config = new WebDashboardConfig(file, block);
+  const snapshot = await config.snapshot();
+  f.rule.desiredTemperature = (72 - 32) / 1.8;
+  for (let i = 0; i <= 31; i++) {
+    f.sample(epoch + i * MINUTE, (71 - 32) / 1.8, false, { physical: 22.5 });
+  }
+  const dashboard = { snapshot: () => ({ devices: [{ serial: 'T', data: { temperature_scale: 'F' } }] }) };
+  const engine = new ClimateAutomation({ directory: f.directory, dashboard, config, now: f.now });
+  engine.heatingResponse = f.history;
+  engine.states.set(f.rule.id, { rule: snapshot.config.rules.temperature[0],
+    roomTarget: { value: f.rule.desiredTemperature, source: 'manual' } });
+  const view = await engine.heatingRecommendations();
+  assert.ok(view.rules[0].sensor);
+  const payload = { id: f.rule.id, stage: 'sensor', revision: view.revision, recommendationId: view.rules[0].sensor.id };
+  const saved = await engine.applyHeatingRecommendation(payload);
+  const expected = { ...snapshot.config.rules.temperature[0], maximumOffset: view.rules[0].sensor.maximumOffset };
+  assert.deepEqual(saved.config.rules.temperature[0], expected);
+  assert.deepEqual(saved.config.rules.temperature[1], snapshot.config.rules.temperature[1]);
+  assert.equal(engine.states.get(f.rule.id).roomTarget.value, f.rule.desiredTemperature);
+  assert.equal(f.view().comparison.stage, 'sensor');
+  await assert.rejects(engine.applyHeatingRecommendation(payload), { status: 409 });
+});
+
+
+test('baseline comparison cannot bridge a short intervening change of rule limits', async (t) => {
+  const f = await fixture(t);
+  f.options.temperatureScale = 'C';
+  f.sample(epoch, 20, false, { controlled: true });
+  f.rule.maximumOffset = 1;
+  f.sample(epoch + MINUTE, 20, false, { controlled: true });
+  f.rule.maximumOffset = 1.5;
+  f.sample(epoch + 2 * MINUTE, 20, false, { controlled: true });
+  const before = structuredClone(f.rule);
+  f.rule.maximumOffset = 0.5;
+  f.history.applied(before, f.rule, 'starting');
+  assert.equal(f.view().comparison.before.minutes, 0);
 });

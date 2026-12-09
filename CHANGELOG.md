@@ -1,4 +1,15 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.21
+
+**Heating learning with retained history, independent sensor evidence and visible results.**
+
+- Completed heating cycles retain their own desired room target and survive normal target and time-zone changes. Compatible saved history is migrated; interrupted cycles and setup resets have persistent explanations.
+- Sensor-difference learning can recommend compensation after 30 minutes of usable observations without waiting for heating cycles. It keeps the existing update interval and requires explicit Apply.
+- Compensation warnings identify restrictive limits and temperature-step rounding, including cases where rooms are below target but the allowed Nest target cannot request heat. Recommendations use Nest’s actual C/F steps and identify adjustment ceilings.
+- Heating-response evidence separately recommends update intervals from complete cycles. Variable sensor differences preserve the existing adjustment limit while allowing an interval suggestion.
+- Observation progress shows cycle counts, current phase, reset reasons, exclusion counts and timestamps.
+- Applied recommendations start a persisted before/after comparison of room error, below-target time, overshoot and adjustment-limited time. Gaps and inactive control do not count; insufficient evidence and confounding conditions are explained.
+
 ## v0.6.20
 
 **Resume temperature control at the last desired room temperature.**

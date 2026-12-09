@@ -21,7 +21,7 @@ const block = { platform: 'NestClimateCntrl', webDashboard: { enabled: true, pro
 await fs.writeFile(configPath, JSON.stringify({ platforms: [block] }));
 const commands = [];
 const device = { id: 'T', serial: 'T', account: 'A', type: 'Thermostat', data: { description: 'Living room', online: true,
-  physical_temperature: 21, current_temperature: 21, target_temperature_low: 22, hvac_state: 'off', hvac_mode: 'heat',
+  temperature_scale: 'C', physical_temperature: 21, current_temperature: 21, target_temperature_low: 22, hvac_state: 'off', hvac_mode: 'heat',
   eco_mode: false, active_rcs_sensor: '', schedule_time_zone: 'America/Los_Angeles', schedule_time_zone_source: 'home', can_heat: true, schedules: {} } };
 const dashboard = { devices: new Map([['T', device]]), snapshot: () => ({ generatedAt: Date.now(), devices: [device],
   accounts: [{ id: 'A', authorised: true, observing: true }], automation: engine?.snapshot() }),
@@ -170,6 +170,23 @@ try {
   await learned.waitFor();
   assert.match(await learned.innerText(), /Moderate confidence/);
   assert.match(await page.locator('.heating-evidence').innerText(), /Response delay/);
+  const sensorSuggestion = page.getByRole('region', { name: 'Sensor compensation recommendation' });
+  await sensorSuggestion.waitFor();
+  await page.getByText('Adjustment limit restricts sensor compensation.', { exact: true }).waitFor();
+  assert.match(await sensorSuggestion.innerText(), /Keeps the current update interval/);
+  await page.getByText('Observation progress and exclusions', { exact: true }).click();
+  assert.match(await page.locator('.heating-progress').innerText(), /Completed: 6/);
+  assert.match(await page.locator('.heating-progress').innerText(), /Observing since/);
+  await sensorSuggestion.getByRole('button', { name: 'Apply to this rule', exact: true }).click();
+  await page.getByText('Heating recommendation applied', { exact: true }).waitFor();
+  saved = await server.config.snapshot();
+  assert.equal(saved.config.rules.temperature[0].minimumIntervalMinutes, 30);
+  assert.equal(saved.config.rules.temperature[0].maximumOffset, 1);
+  assert.equal(saved.config.rules.temperature[0].enabled, false);
+  await page.getByRole('heading', { name: 'Results after applying a recommendation' }).waitFor();
+  assert.match(await page.locator('.heating-comparison').innerText(), /Insufficient baseline/);
+  assert.equal(commands.length, 0);
+
   await page.getByLabel('Temperature units', { exact: true }).selectOption('F');
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await page.locator('#save-bar').waitFor({ state: 'hidden' });
@@ -228,3 +245,4 @@ try {
   await server.stop();
   await fs.rm(storage, { recursive: true, force: true });
 }
+

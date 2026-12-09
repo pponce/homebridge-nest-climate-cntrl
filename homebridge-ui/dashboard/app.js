@@ -1419,11 +1419,11 @@ function renderHeatingSettings(group, device, options) {
   } }));
   toggle(section, 'Observe heating response locally', 'Collects while this dashboard is closed, including disabled rules. Keeps readings for up to 48 hours and cycle summaries for 30 days. Turning this off clears this thermostat’s response history.', options.heatingResponseEnabled,
     (value) => { deviceOptions(device.serial, true).heatingResponseEnabled = value; });
-  section.append(el('p', 'Save these settings to start observation. Changing the selected sensors, desired room temperature or heating type starts a new observation period. Collection never changes rule settings.', 'small-note'));
+  section.append(el('p', 'Save these settings to start observation. Completed cycles survive room-target and schedule-time-zone changes. Changing the thermostat, selected sensors or heating type starts a separate observation period. Collection never changes rule settings.', 'small-note'));
   const explanation = el('details', undefined, 'heating-learning-help');
   explanation.append(el('summary', 'How heating-response learning works with Nest'));
   explanation.append(el('p', 'Heating-response learning observes your selected room sensors, Nest’s temperature and target, and whether heating is running. It measures how long rooms take to respond, how quickly they warm, and how much they continue warming after heating stops.', 'small-note'));
-  explanation.append(el('p', 'It recommends two settings for the plugin’s room-temperature rule: the minimum interval between changes to Nest’s target, and the maximum adjustment above or below your desired room temperature. It only changes these settings when you choose Apply to this rule. Observation does not enable a rule or change your schedule.', 'small-note'));
+  explanation.append(el('p', 'Sensor differences can suggest compensation after 30 minutes of usable readings, without heating cycles. Complete cycles provide thermal-response evidence. It recommends two settings for the plugin’s room-temperature rule: the minimum interval between changes to Nest’s target, and the maximum adjustment above or below your desired room temperature. It only changes these settings when you choose Apply to this rule. Observation does not enable a rule or change your schedule.', 'small-note'));
   explanation.append(el('p', 'Nest True Radiant learns when to start radiant heating and when to stop early so stored heat can carry the room to its target. Early-On performs advance heating or cooling for compatible other systems. Heat Pump Balance manages preheating and auxiliary heat where supported. These Nest features remain responsible for their equipment timing; the plugin does not provide a second predictive preheating or early-shutoff controller.', 'small-note'));
   explanation.append(el('p', 'You can keep the appropriate Nest feature enabled. A room rule changes the target Nest works toward, so frequent or large adjustments can work against its predictions. The interval and adjustment limit bound those changes; they do not set how often the equipment cycles. Begin conservatively and review comfort and overshoot. The recommendations are local heuristics, not Nest’s thermal model or guaranteed optimal settings.', 'small-note'));
   explanation.append(el('p', 'Schedule learning is separate: it learns the temperatures and times you prefer. Nest Auto-Schedule is turned off by default while a plugin room rule runs, and automatic application of plugin schedule learning also requires it off. This does not turn off True Radiant or Early-On. Without a room-compensation rule, the plugin’s interval and adjustment limit do not apply.', 'small-note'));
@@ -1431,11 +1431,79 @@ function renderHeatingSettings(group, device, options) {
   const recommendations = el('div', undefined, 'heating-recommendations'); recommendations.dataset.thermostat = device.serial;
   section.append(recommendations); group.append(section);
 }
+function renderHeatingEvidence(card, entry, open) {
+  const sensors = entry.sensors;
+  if (sensors) {
+    card.append(el('p', 'Sensor-difference evidence: ' + sensors.samples + ' samples · ' +
+      Math.round(sensors.minutes) + ' observed min. ' + sensors.reason, 'small-note'));
+    if (Number.isFinite(sensors.offset)) card.append(el('p', 'Typical Nest minus room average: ' + formatDifference(sensors.offset), 'small-note'));
+    const calculation = sensors.calculation;
+    if (calculation?.limited) {
+      const warning = el('div', undefined, 'callout warning');
+      warning.append(el('strong', calculation.noAdjustment ? 'Adjustment limit permits no compensation at this target.' :
+        'Adjustment limit restricts sensor compensation.'));
+      warning.append(el('p', 'Current readings need a Nest target of ' + formatTemp(calculation.unconstrained) +
+        ' before the rule’s adjustment limit. The allowed target after Nest temperature steps is ' + formatTemp(calculation.target) + '.'));
+      if (calculation.belowTarget && calculation.cannotRequestHeat) warning.append(el('p',
+        'The selected rooms are below the desired target, but the permitted Nest target is not above its built-in sensor reading.'));
+      if (sensors.sustained) warning.append(el('p', 'This condition was observed for ' + Math.round(sensors.blockedMinutes) +
+        ' minutes in the retained readings. Review the sensor recommendation and its limits.'));
+      card.append(warning);
+    }
+  }
+  const diagnostics = entry.diagnostics;
+  if (diagnostics) {
+    const details = el('details', undefined, 'heating-progress');
+    details.dataset.rule = entry.id; details.open = open;
+    details.append(el('summary', 'Observation progress and exclusions'));
+    const date = (value) => Number.isFinite(value) ? new Date(value).toLocaleString() : 'Not yet';
+    details.append(el('p', 'Observing since ' + date(diagnostics.since) + '. Latest reading: ' + date(diagnostics.lastSampleAt) + '.'));
+    details.append(el('p', diagnostics.phase + '. Started: ' + diagnostics.started + ' · Completed: ' + diagnostics.completed +
+      ' · Excluded: ' + diagnostics.excluded + '. Counts cover this observation period.'));
+    if (diagnostics.lastReset) details.append(el('p', 'Observation start/reset: ' + date(diagnostics.lastReset.at) +
+      ' · ' + diagnostics.lastReset.reason));
+    if (diagnostics.lastExcluded) details.append(el('p', 'Last exclusion: ' + date(diagnostics.lastExcluded.at) +
+      ' · ' + diagnostics.lastExcluded.reason));
+    for (const [reason, count] of Object.entries(diagnostics.exclusions || {})) details.append(el('p', count + ' × ' + reason));
+    details.append(el('p', 'Last completed cycle: ' + date(diagnostics.lastCompletedAt)));
+    card.append(details);
+  }
+  const comparison = entry.comparison;
+  if (comparison) {
+    const section = el('section', undefined, 'heating-comparison');
+    section.append(el('h5', 'Results after applying a recommendation'), el('p', comparison.reason, 'small-note'));
+    section.append(el('p', 'Applied ' + new Date(comparison.at).toLocaleString() + '. ' +
+      'Only fresh, continuous readings while this rule controls contribute. Target changes and gaps do not count as observed time.', 'small-note'));
+    const table = el('table'); const header = el('tr');
+    for (const name of ['Measure', 'Before', 'After']) header.append(el('th', name));
+    const head = el('thead'); head.append(header); table.append(head); const body = el('tbody');
+    const percent = (value) => Number.isFinite(value) ? value.toFixed(1) + '%' : '—';
+    for (const [name, key, format] of [
+      ['Observed time', 'minutes', (v) => Math.round(v) + ' min'],
+      ['Below room target', 'belowPercent', percent], ['Above room target', 'overshootPercent', percent],
+      ['Adjustment limited', 'limitedPercent', percent],
+      ['Average absolute room error', 'meanAbsoluteError', (v) => Number.isFinite(v) ? formatDifference(v) : '—'],
+      ['Peak room overshoot', 'peakOvershoot', (v) => formatDifference(v)],
+    ]) {
+      const row = el('tr'); row.append(el('th', name), el('td', comparison.before.minutes || key === 'minutes' ? format(comparison.before[key]) : '—'),
+        el('td', comparison.after.minutes || key === 'minutes' ? format(comparison.after[key]) : '—'));
+      body.append(row);
+    }
+    table.append(body); section.append(table);
+    section.append(el('p', 'Below/above-target time uses a ' + formatDifference(0.25) +
+      ' tolerance. Results are observations, not proof that the setting caused a change; weather, sunlight, occupancy and targets can differ.', 'small-note'));
+    if (comparison.comparable) section.append(el('p', 'Average absolute room error ' +
+      (comparison.meanErrorChange < 0 ? 'decreased by ' : comparison.meanErrorChange > 0 ? 'increased by ' : 'changed by ') +
+      formatDifference(Math.abs(comparison.meanErrorChange)) + '.', 'small-note'));
+    card.append(section);
+  }
+}
 function renderHeatingRecommendations() {
   for (const host of document.querySelectorAll('.heating-recommendations')) {
     const entries = (state.heating?.rules || []).filter((rule) => rule.thermostatId === host.dataset.thermostat);
     const signature = JSON.stringify([entries, state.heating?.error, state.dirty, state.saving, temperatureUnit(), state.heating?.revision === state.envelope?.revision]);
     if (host.dataset.rendered === signature) continue;
+    const progressOpen = new Set([...host.querySelectorAll('.heating-progress[open]')].map((node) => node.dataset.rule));
     host.dataset.rendered = signature; host.replaceChildren();
     if (state.dirty) host.append(el('p', 'Save or discard your edits to review and apply recommendations for the saved setup.', 'callout'));
     if (state.heating?.error) host.append(el('p', state.heating.error, 'callout warning'));
@@ -1459,15 +1527,18 @@ function renderHeatingRecommendations() {
         ]) { table.append(el('dt', label), el('dd', value)); }
         card.append(table);
       }
-      for (const [stage, title] of [['starting', 'Starting recommendation'], ['learned', 'Learned recommendation']]) {
+      renderHeatingEvidence(card, entry, progressOpen.has(entry.id));
+      for (const [stage, title] of [['starting', 'Starting recommendation'], ['sensor', 'Sensor compensation recommendation'], ['learned', 'Learned recommendation']]) {
         const suggestion = entry[stage]; if (!suggestion) continue;
         const block = el('section', undefined, 'heating-suggestion'); block.setAttribute('aria-label', title);
         block.append(el('strong', title), pill(suggestion.confidence + ' confidence', stage === 'learned' ? 'good' : 'neutral'),
           el('p', 'Update interval: ' + suggestion.minimumIntervalMinutes + ' min · maximum adjustment: ±' + formatDifference(suggestion.maximumOffset)),
           el('p', suggestion.reason.replace('0.25°C', formatDifference(0.25)), 'small-note'));
+        if (suggestion.adjustmentLimited) block.append(el('p', 'The observed difference needs about ±' + formatDifference(suggestion.requiredOffset) +
+          ', beyond this recommendation’s adjustment ceiling. This suggestion may not fully compensate; review sensor placement and rule limits.', 'callout warning'));
         if (suggestion.limitReached) block.append(el('p', 'Observed response exceeds the supported 60-minute interval. This suggestion is capped; review comfort before applying.', 'callout warning'));
         const apply = button('Apply to this rule', () => applyHeatingRecommendation(entry, stage));
-        apply.disabled = state.dirty || state.saving || state.heating.revision !== state.envelope.revision || Boolean(stage === 'learned' && state.heating.error);
+        apply.disabled = state.dirty || state.saving || state.heating.revision !== state.envelope.revision || Boolean(stage !== 'starting' && state.heating.error);
         block.append(apply); card.append(block);
       }
       card.append(el('p', 'The interval limits changes to the Nest target, not how often the heating equipment cycles. Maximum adjustment bounds the target around this rule’s desired room temperature.', 'small-note'));

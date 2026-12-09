@@ -59,6 +59,7 @@ try {
     'homebridge-ui/dashboard/icon-192.png',
     'homebridge-ui/dashboard/icon-512.png',
     'dist/climate-automation.js',
+    'dist/heating-tuning.js',
     'dist/heating-response.js',
     'dist/climate-presence.js',
     'homebridge-ui/climate-access.js',
@@ -132,5 +133,6 @@ try {
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }
+
 
 

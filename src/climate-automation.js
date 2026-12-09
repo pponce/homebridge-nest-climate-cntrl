@@ -1,3 +1,5 @@
+import { heatingTarget } from './heating-tuning.js';
+export { heatingTarget } from './heating-tuning.js';
 import { occupancyConditionStatus } from '../homebridge-ui/public/occupancy-condition.js';
 import { ruleWindow, windowActive, ruleTimeZone, ruleInTimeZone } from '../homebridge-ui/public/rule-window.js';
 import fs from 'node:fs/promises';
@@ -98,17 +100,6 @@ export function automationSources(snapshot, external) {
   ];
 }
 
-export function heatingTarget(desired, physical, room, maximumOffset = 1.5, scale = 'C') {
-  const low = Math.max(9, desired - maximumOffset);
-  const high = Math.min(32, desired + maximumOffset);
-  const proposed = Math.max(low, Math.min(high, desired + physical - room));
-  // Round on the device's display grid without crossing either the offset or absolute bounds.
-  const toGrid = (value) => (scale === 'F' ? value * 1.8 + 32 : value * 2);
-  const fromGrid = (value) => (scale === 'F' ? (value - 32) / 1.8 : value / 2);
-  const minimum = Math.ceil(toGrid(low) - 1e-8);
-  const maximum = Math.floor(toGrid(high) + 1e-8);
-  return minimum > maximum ? null : fromGrid(Math.max(minimum, Math.min(maximum, Math.round(toGrid(proposed)))));
-}
 
 export class ClimateAutomation {
   constructor({ directory, dashboard, config, accessFactory, presence, onState, now = Date.now, intervalMs = 15000, log }) {
@@ -865,10 +856,17 @@ export class ClimateAutomation {
               this.sensorSetup.permits(rule) &&
               ['heating', 'off'].includes(data.hvac_state) &&
               data.can_heat !== false,
+            reason: !this.connected(device) ? 'Thermostat feedback is unavailable.' : room === null ?
+              'A selected temperature is unavailable or stale.' : data.eco_mode !== false ? 'Eco is on or its status is unavailable.' :
+                data.hvac_mode !== 'heat' ? 'Thermostat is not reporting Heat mode.' : !nativeSensorAllowsHeating(data) ?
+                  'The built-in Nest sensor is not confirmed.' : !this.sensorSetup.permits(rule) ?
+                    'Waiting for the selected sensor setup.' : 'Rule eligibility or target confirmation is pending.',
             room,
             physical: data.physical_temperature,
             target: target(device),
             heating: data.hvac_state === 'heating',
+            controlled: rule.enabled && !this.states.get(rule.id)?.paused &&
+              ['active', 'interval', 'updating'].includes(this.temperatureControlStatus(this.states.get(rule.id))),
           },
         ];
       }),
@@ -904,7 +902,7 @@ export class ClimateAutomation {
         this.stopping ||
         !payload ||
         Object.keys(payload).some((key) => !['id', 'stage', 'recommendationId', 'revision'].includes(key)) ||
-        !['starting', 'learned'].includes(payload.stage)
+        !['starting', 'learned', 'sensor'].includes(payload.stage)
       ) {
         throw new DashboardConfigError('Choose a current heating recommendation.');
       }
@@ -913,21 +911,30 @@ export class ClimateAutomation {
         throw new DashboardConfigError('Settings changed. Reload the recommendations before applying.', 409);
       }
       const recommendation = this.heatingResponse
-        .snapshot(envelope.config.rules.temperature, this.heatingDeviceOptions(envelope.config.devices))
+        .snapshot(envelope.config.rules.temperature.map((rule) => {
+          const state = this.states.get(rule.id);
+          return state && state.rule.thermostatId === rule.thermostatId && state.rule.desiredTemperature === rule.desiredTemperature ?
+              { ...rule, desiredTemperature: desiredTarget(state) } : rule;
+        }), this.heatingDeviceOptions(envelope.config.devices))
         .rules.find((rule) => rule.id === payload.id)?.[payload.stage];
       if (
         !recommendation ||
         recommendation.id !== payload.recommendationId ||
-        (payload.stage === 'learned' && this.heatingResponse.error)
+        (payload.stage !== 'starting' && this.heatingResponse.error)
       ) {
         throw new DashboardConfigError('This recommendation is no longer available. Refresh and review the latest evidence.', 409);
       }
       const rules = structuredClone(envelope.config.rules);
       const rule = rules.temperature.find((entry) => entry.id === payload.id);
+      const previous = structuredClone(rule);
       rule.minimumIntervalMinutes = recommendation.minimumIntervalMinutes;
       rule.maximumOffset = recommendation.maximumOffset;
       // Saving only these two fields preserves rule enablement, sensors, target and all other rules.
-      return this.config.save({ revision: envelope.revision, config: { rules } });
+      const saved = await this.config.save({ revision: envelope.revision, config: { rules } });
+      this.heatingResponse.applied(previous, rule, payload.stage,
+        this.heatingDeviceOptions(envelope.config.devices).find((option) => option.serialNumber === rule.thermostatId));
+      await this.heatingResponse.persist(true);
+      return saved;
     });
   }
 
@@ -945,6 +952,7 @@ export class ClimateAutomation {
     const devices = this.dashboard.snapshot().devices;
     return options.map((entry) => ({
       ...entry,
+      temperatureScale: devices.find((device) => device.serial.toUpperCase() === entry.serialNumber.toUpperCase())?.data.temperature_scale,
       scheduleTimeZone:
         scheduleTimeZone(
           entry,

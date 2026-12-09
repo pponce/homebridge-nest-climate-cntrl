@@ -1239,7 +1239,7 @@ test('manual schedule zone wins and missing or invalid automatic zones prevent s
   assert.equal(f.commands.length, 0);
 });
 
-test('a reported time-zone change starts fresh heating evidence without writing a manual override', async (t) => {
+test('a reported time-zone change preserves heating evidence without writing a manual override', async (t) => {
   const f = await fixture(t, { temperature: [{ ...temperatureRule, enabled: false }] });
   f.devices.push({ serialNumber: 'T', heatingType: 'radiators', heatingResponseEnabled: true });
   f.dashboard.update('T', 'Thermostat', { schedule_time_zone: 'America/Los_Angeles' }, 'A');
@@ -1247,12 +1247,12 @@ test('a reported time-zone change starts fresh heating evidence without writing 
   const first = f.engine.heatingResponse.records.get('rooms');
   f.advance(minute);
   f.dashboard.update('T', 'Thermostat', { schedule_time_zone: 'America/New_York' }, 'A');
-  assert.equal((await f.engine.heatingRecommendations()).rules[0].evidence.since, null);
+  assert.equal((await f.engine.heatingRecommendations()).rules[0].evidence.since, first.since);
   await f.engine.tick();
   const second = f.engine.heatingResponse.records.get('rooms');
-  assert.notEqual(first.signature, second.signature);
-  assert.ok(second.since > first.since);
-  assert.equal(second.samples.length, 1);
+  assert.equal(first.signature, second.signature);
+  assert.equal(second.since, first.since);
+  assert.equal(second.samples.length, 2);
   assert.equal(f.devices[0].scheduleTimeZone, undefined);
   assert.equal(f.commands.length, 0);
 });
@@ -1278,7 +1278,7 @@ test('local observation reads disabled-rule sensors without commands and discard
   f.advance(minute);
   await f.engine.tick();
   view = await f.engine.heatingRecommendations();
-  assert.match(view.rules[0].status, /fresh temperatures/);
+  assert.match(view.rules[0].status, /selected temperature.*unavailable/);
   assert.equal(f.commands.length, 0);
   f.source('room').available = true;
   f.advance(minute);

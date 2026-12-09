@@ -763,3 +763,10 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 @media (pointer: coarse), (max-width: 760px) {
   .rule-quick-actions .button, .rule-view-tabs button { min-height: 44px; }
 }
+
+.heating-progress { margin: 14px 0; font-size: 12px; overflow-wrap: anywhere; }
+.heating-progress summary { cursor: pointer; font-weight: 600; }
+.heating-comparison { margin-top: 18px; min-width: 0; }
+.heating-comparison table { width: 100%; table-layout: fixed; font-size: 12px; }
+.heating-comparison th, .heating-comparison td { white-space: normal; overflow-wrap: anywhere; padding: 8px 5px; }
+.heating-comparison th:first-child { width: 48%; }
