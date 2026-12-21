@@ -465,9 +465,20 @@
                                     ],
                                     "description": "Follow thermostat and schedule uses the current room target and confirmed schedule changes. Maintain fixed room temperature uses desiredTemperature and pauses learning and automatic application while selected."
                                 },
+                                "sensorGraceMinutes": {
+                                    "title": "Sensor recovery time (minutes)",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 30,
+                                    "default": 5
+                                },
                                 "manualTargetBehavior": {
                                     "type": "string",
+                                    "title": "When someone changes the Nest temperature",
+                                    "default": "exact",
+                                    "description": "Use the selected room temperature (exact), apply the same change (follow), or pause automatic control (pause).",
                                     "enum": [
+                                        "exact",
                                         "follow",
                                         "pause"
                                     ]
@@ -1372,6 +1383,9 @@
                         },
                         {
                             "key": "climateRuleDrafts.temperature[].targetMode"
+                        },
+                        {
+                            "key": "climateRuleDrafts.temperature[].sensorGraceMinutes"
                         },
                         {
                             "key": "climateRuleDrafts.temperature[].manualTargetBehavior"

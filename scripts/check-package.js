@@ -59,6 +59,7 @@ try {
     'homebridge-ui/dashboard/icon-192.png',
     'homebridge-ui/dashboard/icon-512.png',
     'dist/climate-automation.js',
+    'dist/temperature-intent.js',
     'dist/heating-tuning.js',
     'dist/heating-response.js',
     'dist/climate-presence.js',

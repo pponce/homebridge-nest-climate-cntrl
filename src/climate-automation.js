@@ -1,3 +1,4 @@
+import { manualDesired, manualSource, rememberCommand, recordDesired, addHistory, monitorHeating } from './temperature-intent.js';
 import { heatingTarget } from './heating-tuning.js';
 export { heatingTarget } from './heating-tuning.js';
 import { occupancyConditionStatus } from '../homebridge-ui/public/occupancy-condition.js';
@@ -33,9 +34,6 @@ const fresh = (source, now) =>
 const target = (device) => device?.data.target_temperature_low ?? device?.data.target_temperature;
 const validTarget = (value) => Number.isFinite(value) && value >= 9 && value <= 32;
 const desiredTarget = desiredRoomTarget;
-const targetDelta = (before, after, scale) => scale === 'F' ?
-    (Math.round(after * 1.8 + 32) - Math.round(before * 1.8 + 32)) / 1.8 : after - before;
-const shiftedTarget = (desired, delta) => Number(Math.max(9, Math.min(32, desired + delta)).toFixed(8));
 const flatten = (rules) => [...rules.temperature, ...rules.fans, ...rules.occupancy];
 
 function schedulePosition(entries, timeZone, now) {
@@ -160,6 +158,11 @@ export class ClimateAutomation {
         }
         state.awaySince = null;
         if (state.rule.kind === 'temperature') {
+          state.ignoreActionsThrough = this.now();
+          delete state.heatingRun;
+          if (!Array.isArray(state.targetHistory) || state.targetHistory.length > 32) {
+            delete state.targetHistory;
+          }
           if (state.scheduleTarget && (!validTarget(state.scheduleTarget.expected) || !Number.isFinite(state.scheduleTarget.at))) {
             throw new Error('Invalid saved schedule target');
           }
@@ -285,6 +288,11 @@ export class ClimateAutomation {
   }
 
   async persist() {
+    for (const state of this.states.values()) {
+      if (state.rule.kind === 'temperature') {
+        recordDesired(state, desiredTarget(state), roomTargetSource(state), this.now());
+      }
+    }
     const bytes = JSON.stringify({ version: 1, states: [...this.states], leases: [...this.leases],
       fanOverrides: [...this.fanOverrides], fanManualHolds: [...this.fanManualHolds],
       fanObservations: [...this.fanObservations], sensorSetups: this.sensorSetup.entries() });
@@ -335,7 +343,11 @@ export class ClimateAutomation {
         savedDesiredTemperature: state.rule.desiredTemperature,
         targetMode: state.rule.kind === 'temperature' ? temperatureTargetMode(state.rule) : undefined,
         targetSource: roomTargetSource(state),
-        manualTargetBehavior: state.rule.kind === 'temperature' ? state.rule.manualTargetBehavior ?? 'follow' : undefined,
+        manualTargetBehavior: state.rule.kind === 'temperature' ? state.rule.manualTargetBehavior ?? 'exact' : undefined,
+        targetHistory: state.targetHistory,
+        heatingWarningSince: state.heatingRun?.warned ? state.heatingRun.since : undefined,
+        missingSince: state.missingSince,
+        verifyingTarget: state.verifyingTarget,
         hasSchedule: state.scheduleKey !== undefined && state.scheduleKey !== null,
         nestTarget: target(this.dashboard.devices.get(state.rule.thermostatId)) ?? state.nestTarget,
         nestUpdatedAt: this.dashboard.devices.get(state.rule.thermostatId)?.lastUpdate,
@@ -755,6 +767,7 @@ export class ClimateAutomation {
         }
         const inheritedTarget = desiredTarget(previous);
         const fields = ['controlStarted', 'roomTarget', 'manualTarget', 'scheduleTarget', 'referenceTarget',
+          'ignoreActionsThrough', 'lastActorAt', 'recentTargets', 'verifyingTarget', 'observationGeneration',
           'scheduleKey', 'scheduleSignature', 'scheduleDesired', 'scheduleZone', 'lastWriteAt', 'targetEpoch', 'recovering'];
         for (const field of fields) {
           if (previous[field] === undefined) {
@@ -871,6 +884,12 @@ export class ClimateAutomation {
         ];
       }),
     );
+    for (const rule of rules) {
+      const state = this.states.get(rule.id);
+      if (state) {
+        monitorHeating(state, readings.get(rule.id), rule.desiredTemperature, this.now());
+      }
+    }
     try {
       this.heatingResponse.observe(rules, this.heatingDeviceOptions(this.deviceOptions), readings);
       await this.heatingResponse.persist();
@@ -1071,8 +1090,11 @@ export class ClimateAutomation {
       // Retain pending compensation ownership until its feedback is confirmed. An intentional
       // room change gets one immediate bounded adjustment, then normal automatic timing resumes.
       const previous = state.roomTarget;
+      const priorHistory = state.targetHistory?.slice();
+      const priorDesired = state.recordedDesired;
       const immediate = request.value !== desiredTarget(state) ||
         Number.isFinite(state.manualAdjustmentEpoch) && state.manualAdjustmentEpoch === state.targetEpoch;
+      state.changeReason = homeKit ? 'Apple Home room setting' : 'Dashboard room setting';
       state.roomTarget = { value: request.value, source: 'manual' };
       state.targetEpoch = (state.targetEpoch ?? 0) + 1;
       if (immediate) {
@@ -1082,6 +1104,9 @@ export class ClimateAutomation {
         await this.persist();
       } catch (error) {
         state.roomTarget = previous;
+        state.targetHistory = priorHistory;
+        state.recordedDesired = priorDesired;
+        delete state.changeReason;
         this.pause(state, 'The desired room temperature could not be saved. Review the rule, then Resume.');
         throw error;
       }
@@ -1116,6 +1141,10 @@ export class ClimateAutomation {
     delete state.ecoCommandPending;
     delete state.ecoAwaitingOn;
     delete state.ecoSuspended;
+    delete state.verifyingTarget;
+    delete state.missingSince;
+    delete state.sensorRefreshRequested;
+    state.ignoreActionsThrough = this.now();
     if (!retainRoomTarget || temperatureTargetMode(state.rule) === 'fixed') {
       delete state.roomTarget;
     }
@@ -1126,7 +1155,9 @@ export class ClimateAutomation {
     state.targetEpoch = (state.targetEpoch ?? 0) + 1;
   }
 
-  applyRoomTarget(state, value, source, actual) {
+  applyRoomTarget(state, value, source, actual, reason) {
+    delete state.verifyingTarget;
+    state.changeReason = reason;
     if (temperatureTargetMode(state.rule) === 'fixed') {
       delete state.roomTarget;
     } else {
@@ -1166,8 +1197,16 @@ export class ClimateAutomation {
 
   schedule(device, serial) {
     const zone = scheduleTimeZone(this.deviceOptions.find((entry) => entry.serialNumber === serial), device.data);
+    const native = device.data.native_schedules?.modes?.heat;
     const entries = Object.entries(device.data.schedules ?? {}).flatMap(([day, points]) =>
-      Object.values(points ?? {}).map((point) => ({ day: Number(day), ...point })),
+      Object.values(points ?? {}).map((point) => {
+        const entry = { day: Number(day), ...point };
+        const precise = native?.find((item) => item.day === entry.day && item.time === entry.time)?.heat;
+        if (validTarget(precise) && equal(precise, entry['temp-min'])) {
+          entry['temp-min'] = precise;
+        }
+        return entry;
+      }),
     );
     return {
       zone,
@@ -1222,13 +1261,75 @@ export class ClimateAutomation {
     return this.waitHeatingFeedback(state, state.scheduleTarget, 'schedule');
   }
 
+  requestTemperatureRefresh(state, device) {
+    const account = device.account;
+    if (this.now() < (this.feedbackRefreshes.get(account) ?? 0)) {
+      return false;
+    }
+    this.feedbackRefreshes.set(account, this.now() + FEEDBACK_REFRESH_DELAY);
+    const refreshed = this.dashboard.refreshFeedback(state.rule.thermostatId);
+    if (refreshed) {
+      this.feedbackRecoveryUntil.set(account, this.now() + ACK_TIMEOUT);
+      this.refreshSnapshot();
+    }
+    return true;
+  }
+
+  verifyTemperatureChange(state, device, actual) {
+    const now = this.now();
+    if (!state.verifyingTarget) {
+      addHistory(state, now, 'Checking an unverified Nest change', desiredTarget(state), desiredTarget(state), actual);
+    }
+    const check = state.verifyingTarget ??= { since: now, value: actual };
+    check.value = actual;
+    if (now - check.since >= MINUTE) {
+      addHistory(state, now, 'Unverified Nest change. Control paused', desiredTarget(state), desiredTarget(state), actual);
+      this.leases.delete('temperature:' + state.rule.thermostatId);
+      this.pause(state, 'Nest changed without a confirmed source. Review the room target and Resume when ready.');
+      delete state.verifyingTarget;
+      return false;
+    }
+    if (!check.refreshed && now - check.since >= FEEDBACK_REFRESH_DELAY) {
+      check.refreshed = this.requestTemperatureRefresh(state, device);
+    }
+    state.phase = 'waiting';
+    state.temperatureControl = 'waiting';
+    state.reason = 'Checking the source of a Nest target change. The room target is retained and automatic writes are on hold.';
+    return false;
+  }
+
+  missingTemperature(state, device, lease) {
+    const now = this.now();
+    if (!Number.isFinite(state.missingSince)) {
+      state.missingSince = now;
+      state.ignoreActionsThrough = now;
+      addHistory(state, now, 'Sensor unavailable. Holding the Nest setting', desiredTarget(state), desiredTarget(state), target(device));
+    }
+    const elapsed = now - state.missingSince;
+    const grace = (state.rule.sensorGraceMinutes ?? 5) * MINUTE;
+    state.phase = 'waiting';
+    state.temperatureControl = 'waiting';
+    state.reason = 'Waiting for all selected temperature readings. Holding the current Nest setting.';
+    if (elapsed >= 2 * MINUTE && !state.sensorRefreshRequested) {
+      state.sensorRefreshRequested = this.requestTemperatureRefresh(state, device);
+    }
+    if (elapsed >= grace) {
+      state.reason = 'Sensor recovery time expired. Control is suspended until readings return.';
+      if (lease && !state.recovering && !lease.pending && !lease.restoring && this.connected(this.device(state.rule.thermostatId))) {
+        return this.release('temperature:' + state.rule.thermostatId, lease);
+      }
+    } else if (elapsed >= 2 * MINUTE) {
+      state.reason = 'Sensor unavailable for two minutes. Checking feedback before restoring the previous Nest setting.';
+    }
+  }
+
   temperatureFeedback(state, device, lease) {
     const actual = target(device);
     const key = 'temperature:' + state.rule.thermostatId;
     if (state.manualTarget) {
       const pending = state.manualTarget;
       if (pending.accepted && equal(actual, pending.expected)) {
-        this.applyRoomTarget(state, pending.desired, 'manual', actual);
+        this.applyRoomTarget(state, pending.desired, 'manual', actual, 'Apple Home thermostat setting');
         void this.dashboard.schedules?.observe(state.rule.thermostatId, pending.desired, 'manual').catch(() => {});
         delete state.manualTarget;
         return true;
@@ -1254,14 +1355,30 @@ export class ClimateAutomation {
       return true;
     }
     const previous = state.referenceTarget ?? lease?.expected;
+    // An action already seen at the current setting cannot justify a later, different target.
+    const actorAt = device.feedback?.temperature?.at;
+    if ((!state.controlStarted || equal(actual, previous)) && Number.isFinite(actorAt) && actorAt <= this.now() &&
+        device.feedback?.target?.stateTypes?.includes('CONFIRMED')) {
+      state.lastActorAt = Math.max(state.lastActorAt ?? 0, actorAt);
+    }
     if (state.controlStarted && validTarget(previous) && !equal(actual, previous)) {
-      this.leases.delete(key);
       if (temperatureTargetMode(state.rule) === 'fixed' || state.rule.manualTargetBehavior === 'pause') {
+        this.leases.delete(key);
         this.pause(state, 'Nest’s target changed manually. Resume when ready to use the room-temperature group again.');
         return false;
       }
-      this.applyRoomTarget(state, shiftedTarget(desiredTarget(state), targetDelta(previous, actual, device.data.temperature_scale)),
-        'manual', actual);
+      const source = manualSource(state, device, actual, this.now());
+      const scale = device.data.temperature_scale;
+      const halfStep = scale === 'F' && Math.abs((actual * 1.8 + 32) % 1 - 0.5) < 1e-5;
+      if (!source || halfStep) {
+        return this.verifyTemperatureChange(state, device, actual);
+      }
+      state.lastActorAt = device.feedback.temperature.at;
+      const reason = source + (state.rule.manualTargetBehavior === 'follow' ? ' · relative change' : ' · selected temperature');
+      this.applyRoomTarget(state, manualDesired(state.rule, desiredTarget(state), previous, actual, scale), 'manual', actual, reason);
+    } else if (state.verifyingTarget && equal(actual, previous)) {
+      delete state.verifyingTarget;
+      addHistory(state, this.now(), 'Temporary Nest change cleared', desiredTarget(state), desiredTarget(state), actual);
     }
     return true;
   }
@@ -1328,6 +1445,10 @@ export class ClimateAutomation {
       state.targetEpoch = (state.targetEpoch ?? 0) + 1;
     }
     state.ecoSuspended = true;
+    state.ignoreActionsThrough = this.now();
+    delete state.verifyingTarget;
+    delete state.missingSince;
+    delete state.sensorRefreshRequested;
     state.phase = 'waiting';
     state.temperatureControl = 'waiting';
     state.reason = 'Nest Eco is active. Temperature control will resume automatically after Eco ends and current readings are available.';
@@ -1343,6 +1464,8 @@ export class ClimateAutomation {
     state.nestTarget = target(device);
     state.roomTemperature = this.temperatureInputs(rule);
     if (!this.connected(device)) {
+      state.reconnecting = true;
+      state.ignoreActionsThrough = this.now();
       if (state.scheduleTarget || (lease?.pending && !lease.restoring)) {
         this.waitHeatingFeedback(state, state.scheduleTarget ?? lease, state.scheduleTarget ? 'schedule' : 'command');
         return;
@@ -1353,6 +1476,17 @@ export class ClimateAutomation {
         'Refreshing Nest feedback to confirm the accepted heating target. The temperature command is not repeated.' :
         'Thermostat connection unavailable. Nest may retain its last target.';
       return;
+    }
+    if (state.reconnecting) {
+      state.ignoreActionsThrough = this.now();
+      delete state.reconnecting;
+    }
+    const generation = device.feedback?.generation;
+    if (Number.isInteger(generation) && state.observationGeneration !== generation) {
+      if (state.observationGeneration !== undefined) {
+        state.ignoreActionsThrough = this.now();
+      }
+      state.observationGeneration = generation;
     }
     if (state.ecoCommandPending || state.ecoAwaitingOn) {
       if (device.data.eco_mode === true && !state.ecoCommandPending) {
@@ -1441,6 +1575,8 @@ export class ClimateAutomation {
       return;
     }
     if (state.ecoSuspended) {
+      state.ignoreActionsThrough = this.now();
+      addHistory(state, this.now(), 'Eco ended. Checking the current schedule', desiredTarget(state), desiredTarget(state), target(device));
       // Reconcile the current schedule without treating the Eco target as a manual room adjustment.
       state.referenceTarget = target(device);
       if (temperatureTargetMode(rule) !== 'fixed' && validTarget(schedule.desired)) {
@@ -1481,21 +1617,20 @@ export class ClimateAutomation {
       state.reason = 'Waiting for selected temperature readings after refreshing Nest feedback.';
       return;
     }
-    if (
-      state.roomTemperature === null ||
-      !Number.isFinite(device.data.physical_temperature) ||
-      Math.abs(device.data.physical_temperature) > 100 ||
-      !Number.isFinite(target(device)) ||
-      target(device) < 9 ||
-      target(device) > 32
-    ) {
+    if (!validTarget(target(device))) {
       state.phase = 'waiting';
-      state.reason = state.recovering ? 'Waiting for all selected temperature readings after restart.' :
-        'A selected temperature is unavailable. Returning an owned target to its previous setting when possible.';
-      if (lease && !state.recovering) {
-        await this.release(key, lease);
-      }
+      state.reason = 'Waiting for a usable heating target from Nest.';
       return;
+    }
+    if (state.roomTemperature === null || !Number.isFinite(device.data.physical_temperature) ||
+        Math.abs(device.data.physical_temperature) > 100) {
+      await this.missingTemperature(state, device, lease);
+      return;
+    }
+    if (Number.isFinite(state.missingSince)) {
+      addHistory(state, this.now(), 'Sensor readings restored', desiredTarget(state), desiredTarget(state), target(device));
+      delete state.missingSince;
+      delete state.sensorRefreshRequested;
     }
     delete state.recovering;
     lease = this.leases.get(key);
@@ -1560,6 +1695,7 @@ export class ClimateAutomation {
       return;
     }
     try {
+      rememberCommand(state, proposed, lease.sentAt);
       await this.dashboard.setAutomationTarget(rule.thermostatId, proposed, lease.before, () => {
         const current = this.schedule(this.dashboard.devices.get(rule.thermostatId), rule.thermostatId);
         return this.windowPermits(state) && !state.manualTarget && state.targetEpoch === epoch &&
@@ -1573,6 +1709,7 @@ export class ClimateAutomation {
       }
       throw error;
     }
+    addHistory(state, this.now(), 'Sensor adjustment sent to Nest', desiredTarget(state), desiredTarget(state), proposed);
     state.lastAction = { at: this.now(), value: proposed, status: 'accepted',
       message: 'Heating target accepted; awaiting device feedback.' };
     state.phase = 'waiting';
@@ -1796,9 +1933,10 @@ export class ClimateAutomation {
       this.leases.delete(key);
       const state = this.states.get(lease.owner);
       if (state && lease.kind === 'temperature') {
-        if (state.recovering) {
-          state.referenceTarget = current;
-        } else {
+        state.ignoreActionsThrough = this.now();
+        state.referenceTarget = current;
+        delete state.verifyingTarget;
+        if (!state.recovering) {
           state.controlStarted = false;
         }
       } else if (state?.fanObserved) {
@@ -1814,6 +1952,8 @@ export class ClimateAutomation {
     const owner = this.states.get(lease.owner);
     if (owner && lease.kind === 'temperature') {
       owner.lastWriteAt = lease.sentAt;
+      rememberCommand(owner, lease.baseline, lease.sentAt);
+      addHistory(owner, this.now(), 'Restoring previous Nest setting', desiredTarget(owner), desiredTarget(owner), lease.baseline);
     } else if (owner) {
       (owner.fanWrites ??= {})[lease.targetId] = lease.sentAt;
     }
@@ -1857,8 +1997,9 @@ export class ClimateAutomation {
             state.rule.manualTargetBehavior !== 'pause' && this.connected(device) && device.data.hvac_mode === 'heat' &&
             device.data.eco_mode === false && device.data.temperature_lock !== true && nativeSensorAllowsHeating(device.data)) {
           if (validTarget(before)) {
-            const desired = shiftedTarget(state.manualTarget?.desired ?? desiredTarget(state),
-              targetDelta(before, requested, device.data.temperature_scale));
+            const desired = manualDesired(state.rule, state.manualTarget?.desired ?? desiredTarget(state),
+              before, requested, device.data.temperature_scale);
+            rememberCommand(state, requested, this.now());
             const pending = { expected: requested, desired, at: this.now(), accepted: false };
             state.manualTarget = pending;
             state.targetEpoch = (state.targetEpoch ?? 0) + 1;

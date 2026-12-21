@@ -266,7 +266,13 @@ try {
   await page.getByRole('heading', { name: 'Your thermostats', exact: true }).waitFor();
   await navigate(page, 'Climate rules');
   await openFirstRule(page);
-  await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).check();
+  const behavior = page.getByLabel('When someone changes the Nest temperature', { exact: true });
+  assert.equal(await behavior.inputValue(), 'exact');
+  assert.equal(await behavior.locator('option').count(), 3);
+  await behavior.selectOption('follow');
+  assert.match(await page.locator('#rule-editor').innerText(), /move the room target by one degree/);
+  await behavior.selectOption('pause');
+  assert.equal(await page.getByLabel('Sensor recovery time (minutes)', { exact: true }).inputValue(), '5');
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#save-bar').hidden);
   assert.equal(config.rules.temperature[0].manualTargetBehavior, 'pause');

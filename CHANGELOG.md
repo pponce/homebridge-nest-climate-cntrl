@@ -1,4 +1,14 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.22
+
+**Choose how a manual Nest change affects the desired room temperature.**
+
+- **Set the desired room temperature** is the recommended default in Follow mode. A confirmed manual selection of 72 °F sets a 72 °F room target. Nest can still show a different target while compensating for the selected sensors.
+- Choose a relative adjustment or pause automatic control under **Climate rules → Temperature → Limit thermostat adjustments**. Explicit manual preferences are preserved.
+- Temperature rules use precise Google readings and check the source and time of a change. They retain the room target through temporary feedback changes, command echoes and recovery. An unexplained change holds automatic writes and pauses control for review if it persists for one minute.
+- **Sensor recovery time** allows 2–30 minutes for missing readings to return. The default is five minutes. Restoration requires a reachable thermostat and a confirmed setting still owned by the rule.
+- Review the last 32 target and recovery events per rule in the dashboard. A warning identifies four uninterrupted hours of heating below the desired room temperature.
+
 ## v0.6.21
 
 **Heating learning with retained history, independent sensor evidence and visible results.**

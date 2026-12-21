@@ -167,10 +167,21 @@ Choose **Climate rules → Temperature → your rule → Room target mode**:
 
 Both modes use the same selected sensors, adjustment limit, minimum update interval, time window and occupancy condition. Only the highest-priority eligible rule controls a thermostat. Nest's compensated target can differ from the desired room temperature. The Overview **Temperature controlled by** section and rule execution status show the mode and current room target.
 
-In Follow mode, **Pause after a manual Nest target change** is off by default:
+In **Follow thermostat and schedule** mode, choose **When someone changes the Nest temperature** under **Limit thermostat adjustments**. For example, suppose the desired room temperature is **70 °F**, the rule has adjusted Nest to **72 °F**, and someone turns Nest up to **73 °F**.
 
-- **Off:** raising or lowering the physical thermostat or Google app target moves the room target by the same amount, accounting for display rounding. A room target of **70 °F** with a compensated Nest target of **72 °F** becomes **71 °F** when Nest is raised to **73 °F**. The selected sensors stay active.
-- **On:** a manual target change pauses the temperature rules for that thermostat. Resume starts Follow mode from current thermostat intent.
+| Choice | Result after a confirmed manual change |
+| --- | --- |
+| **Set the desired room temperature — Recommended** | The room target becomes **73 °F**. The selected sensors stay active. |
+| **Adjust the desired room temperature by the same amount** | The room target increases by one degree to **71 °F**. The selected sensors stay active. |
+| **Pause automatic temperature control** | Nest stays in control at **73 °F** until you select **Resume**. |
+
+The first choice is the default for new rules and rules without a saved preference. Explicit `manualTargetBehavior` values of `exact`, `follow` (relative) and `pause` are respected. This setting is separate from the room target mode.
+
+The two automatic choices require fresh, confirmed evidence of a manual action at the thermostat or in an app. A change alone cannot establish intent. The rule checks the precise heating target before rounding to the thermostat’s display scale. If a report is ambiguous or lacks a reliable source, the rule keeps the room target, holds automatic writes and requests fresh feedback after 30 seconds. A temporary change can clear on its own. A conflict that lasts one minute pauses control for review. If your thermostat cannot supply this evidence, use the dashboard to set an exact room target.
+
+**Sensor recovery time (minutes)** accepts whole minutes from 2 to 30 and defaults to 5. If a selected sensor drops out, the rule holds the Nest setting and waits for the entire group. At two minutes it requests fresh feedback. After the recovery time it can restore the prior Nest setting only while the thermostat is reachable and the rule still owns the confirmed setting. When readings return, the rule checks current conditions before adjusting Nest again. Recovery readings, Eco transitions and the plugin’s own commands do not set a manual room target.
+
+Review **Temperature controlled by** on Overview or the rule’s execution details for the latest 32 target and recovery events per rule. A warning appears after four continuously observed hours of heating below the same room target. Reaching the target, stopping heat or losing continuous readings ends that observation. The warning does not change the temperature.
 
 Dashboard room-target edits, and Apple Home edits when room display is enabled, set the Follow-mode room target directly. At a reported schedule event, the rule waits for Nest's matching target before using it as the new room target. Future schedule edits do not end the current adjustment. Without a usable schedule, the room target remains until another intentional change or a new control session.
 
@@ -190,9 +201,9 @@ When an automatic heating command or scheduled target remains unconfirmed for 30
 
 In **Settings → your thermostat → Apple Home temperature display**, enable **Show climate rule temperature in Apple Home**. This setting is **off by default for each thermostat** and takes effect after saving on the next automation check, without restarting the bridge.
 
-While a Follow-mode temperature rule controls that thermostat, its existing Apple Home tile shows the selected-sensor temperature as the current temperature and the desired room target as the set temperature. Changing that tile’s target sets the desired room temperature directly, even when **Pause after a manual Nest target change** is on. The group remains active, the saved rule target stays unchanged, and automatic Nest adjustments still respect the configured interval and offset limit.
+While a Follow-mode temperature rule controls that thermostat, its existing Apple Home tile shows the selected-sensor temperature as the current temperature and the desired room target as the set temperature. Changing that tile’s target sets the desired room temperature directly, even when **Pause automatic temperature control** is on. The group remains active, the saved rule target stays unchanged, and automatic Nest adjustments still respect the configured interval and offset limit.
 
-The physical Nest and Google app continue to show the actual Nest target. Their changes follow the rule’s pause setting. The dashboard shows the desired room target and adjusted Nest target separately. The tile’s heating indicator continues to reflect actual equipment activity; humidity remains the thermostat’s humidity reading.
+The physical Nest and Google app continue to show the actual Nest target. Their changes follow the rule’s manual temperature setting. The dashboard shows the desired room target and adjusted Nest target separately. The tile’s heating indicator continues to reflect actual equipment activity; humidity remains the thermostat’s humidity reading.
 
 Fixed-mode rules use Nest’s actual temperature and target in Apple Home; a direct target change pauses the rule. If a Follow-mode rule is paused, disabled, restoring control, recovering feedback, awaiting a manual or scheduled Nest target, or lacks usable readings, Apple Home also shows Nest’s actual temperature and target. Changing that native target does not resume a paused rule. Cooling, Auto/range and Eco also use native readings and controls. The accessory identity stays the same, so existing rooms and scenes are retained; temperature automations use whichever values the tile currently represents.
 
@@ -524,7 +535,7 @@ In the standalone dashboard's **Overview**, use the **− / +** buttons directly
 | Active Fixed-mode temperature rule | Edit in Climate rules | The tile identifies the fixed target; change its value in the rule editor. |
 | Paused climate temperature rule | Nest target | Changes Nest directly and leaves the rule paused. |
 
-A room-target edit is absolute and does not invoke **Pause after a manual Nest target change**. It follows the existing manual room-target policy, including the next usable Nest schedule boundary. The change applies to the running desired temperature; the selected temperature sources and saved rule configuration remain unchanged. Manual target changes from the dashboard or the optional Apple Home room-temperature display bypass the automatic update interval once. Confirmed manual changes from Nest or native Apple Home control also allow immediate reconciliation with the selected sensors. The adjustment limit, controller checks and device confirmation still apply. Subsequent automatic sensor adjustments use the configured interval; this is separate from Nest’s own equipment protection and heating decisions.
+A room-target edit is absolute and does not invoke **Pause automatic temperature control**. It follows the existing manual room-target policy, including the next usable Nest schedule boundary. The change applies to the running desired temperature; the selected temperature sources and saved rule configuration remain unchanged. Manual target changes from the dashboard or the optional Apple Home room-temperature display bypass the automatic update interval once. Confirmed manual changes from Nest or native Apple Home control also allow immediate reconciliation with the selected sensors. The adjustment limit, controller checks and device confirmation still apply. Subsequent automatic sensor adjustments use the configured interval; this is separate from Nest’s own equipment protection and heating decisions.
 
 A direct Nest command displays the requested target while checking feedback every two seconds for up to 30 seconds. If Nest rejects it or confirmation times out, the card shows the last reported target with an explanation. **Stop waiting** dismisses the check; it cannot recall a command already sent. Late feedback appears on the next refresh. Commands are never repeated automatically.
 

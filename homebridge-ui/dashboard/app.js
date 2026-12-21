@@ -1094,6 +1094,7 @@ function renderTemperatureController(device, expanded) {
   const body = el('div', undefined, 'controller-details'); body.append(el('p', view.detail, 'small-note'));
   const applied = view.rules.find((rule) => ['active', 'interval', 'updating', 'recovering'].includes(rule.status));
   const runtime = applied && state.status.automation?.rules?.find((rule) => rule.id === applied.id);
+  if (runtime?.heatingWarningSince) heading.append(el('strong', 'Heating below target for 4+ hours', 'callout warning'));
   const targetPolicy = runtime || device.scheduleControls?.temperatureRule;
   if (view.room) {
     heading.append(el('small', view.room.label + ': ' +
@@ -1734,7 +1735,7 @@ function newRule() {
   if (rules().length >= 32) { toast('Use at most 32 rules per category.'); return; }
   const rule = { id: crypto.randomUUID(), kind: state.ruleKind, enabled: false, sourceIds: [],
     name: state.ruleKind === 'temperature' ? 'New temperature group' : state.ruleKind === 'presence' ? 'Home presence' : 'Room fan comfort' };
-  if (state.ruleKind === 'temperature') { rule.aggregation = 'average'; rule.targetMode = 'follow'; rule.manualTargetBehavior = 'follow'; if (thermostats()[0]) rule.thermostatId = thermostats()[0].serial; }
+  if (state.ruleKind === 'temperature') { rule.aggregation = 'average'; rule.targetMode = 'follow'; rule.manualTargetBehavior = 'exact'; if (thermostats()[0]) rule.thermostatId = thermostats()[0].serial; }
   else if (state.ruleKind === 'presence') { rule.logic = 'any'; rule.holdMinutes = 10; rule.awayDelayMinutes = 20; const home = sources().find((source) => source.provider === 'nest' && source.kind === 'occupancy'); if (home) rule.sourceIds = [home.id]; }
   else { rule.targetIds = []; rule.action = 'temperature'; rule.speedMode = 'last'; rule.priority = 0; rule.threshold = 24; rule.hysteresis = 1; if (thermostats()[0]) rule.thermostatId = thermostats()[0].serial; }
   const fanItems = state.ruleKind !== 'presence' ? orderedFanRules() : null;
@@ -1950,9 +1951,10 @@ function ruleFieldHelp(title, rule) {
     case 'Thermostat': return rule.kind === 'fan'
       ? 'Watch this thermostat for active heating or cooling. Selecting Heat or Cool mode alone does not start the fans; the equipment must actually be running. This rule does not switch the HVAC system on.'
       : 'Choose the Nest thermostat whose heating target this group adjusts. Its own temperature counts toward the group only if you also select it under Temperature sources.';
-    case 'Room target mode': return 'Follow starts with the confirmed thermostat target, or retains the current room target when switching an active rule. Confirmed schedules replace that room target; manual thermostat increases and decreases move it by the same amount. Fixed maintains the room target saved here. Learning and automatic application pause while a fixed rule is selected, and Nest Auto-Schedule is turned off. Existing Nest entries remain stored.';
+    case 'Room target mode': return 'Follow starts with the confirmed thermostat target, or retains the current room target when switching an active rule. Confirmed schedules replace that room target. Choose how confirmed manual changes affect it below. Fixed maintains the room target saved here. Learning and automatic application pause while a fixed rule is selected, and Nest Auto-Schedule is turned off. Existing Nest entries remain stored.';
     case 'Fixed room temperature': return 'The temperature the selected rooms should maintain while this rule controls heating. Nest’s target may differ because of sensor compensation. Schedules do not replace this room target. Edit this field to change it; a direct Nest or Apple Home target change pauses the rule until Resume.';
-    case 'Pause after a manual Nest target change': return 'Off by default: raising or lowering the physical Nest or Google app target moves the desired room temperature by the same amount and keeps the group active. Turn on to pause until Resume instead. Apple Home follows this policy unless Show climate rule temperature in Apple Home is enabled; then its target directly sets the desired room temperature. Temporary adjustments end at the next confirmed Nest schedule target. Eco, Off and other mode or sensor changes still pause control.';
+    case 'When someone changes the Nest temperature': return 'Choose how a confirmed change on Nest affects the selected rooms. Apple Home uses this setting when it shows the thermostat target. With room display on, Apple Home edits the desired room temperature directly. A confirmed schedule can replace a manual room target.';
+    case 'Sensor recovery time (minutes)': return 'Keep the current Nest setting while selected readings are missing. After two minutes the plugin checks for fresh feedback. When this time expires it can restore its previous Nest setting if it still controls that target. All selected readings are required before automatic adjustments resume.';
     case 'Combine readings': return 'Equal average gives each selected temperature sensor the same weight. One selected sensor uses just that sensor and requires exactly one selection. Missing or stale selected readings pause automatic heating adjustments.';
     case 'Maximum target adjustment': return 'Limits how far the heating target sent to Nest can differ from your desired room temperature, in either direction. With this draft, the limit is ±' + formatDifference(rule.maximumOffset ?? 1.5) + '. Nest targets also stay within the supported heating range.';
     case 'Minimum update interval (minutes)': return 'The shortest wait between automatic heating-target changes. Readings can refresh more often, and an unchanged target does not need another command. Review heating response in Settings for tuning suggestions.';
@@ -2065,13 +2067,27 @@ function renderRuleEditor() {
     if (fixed) temperatureField(fields, 'Fixed room temperature', rule.desiredTemperature ?? 21, (value) => { rule.desiredTemperature = value; }, { min: rule.enabled ? 9 : 5, max: rule.enabled ? 32 : 35 });
     target.append(fields);
     target.append(el('p', fixed ? 'While this rule is selected, room-preference learning and automatic application are paused, and Nest Auto-Schedule is turned off. Saved learning preferences resume when this rule is no longer selected. Nest Auto-Schedule stays off until you enable it. Existing weekly entries are kept; they do not change the fixed room target.' :
-      'Starts from the confirmed thermostat target, or retains the current room target when switching an active rule. Confirmed Nest schedule targets become room targets. Manual increases and decreases move the room target by the same amount. Nest’s compensated target can differ from the room target.', 'small-note'));
+      'Starts from the confirmed thermostat target, or retains the current room target when switching an active rule. Confirmed Nest schedule targets become room targets. Choose how to handle manual changes below. Nest’s compensated target can differ from the room target.', 'small-note'));
     const inputs = editorSection(host, '02', 'Choose your temperature sources', 'Only selected readings count toward the room average. Include the controlled thermostat here if you want its temperature counted; you can also use only other room sensors. Automatic control requires Heat mode, Eco off and Nest’s built-in control sensor.');
     ruleInputField(inputs, 'Combine readings', rule.aggregation || 'average', (value) => { rule.aggregation = value; }, { choices: [['average', 'Equal average of selected sensors'], ['single', 'One selected sensor']] }); picker(inputs, rule, 'sourceIds', ['temperature']);
     const limits = editorSection(host, '03', 'Limit thermostat adjustments', 'The room target stays separate from Nest’s adjusted target. If Homebridge stops or loses its connection, Nest may retain the last bounded target.');
     toggle(limits, 'Require Resume after Eco', 'Off temporarily suspends temperature control during Eco and resumes after Eco ends and fresh readings are available. On keeps control paused until you press Resume.', rule.ecoBehavior === 'pause', (value) => { rule.ecoBehavior = value ? 'pause' : 'suspend'; });
     if (fixed) limits.append(el('p', 'Direct Nest or Apple Home target changes pause this fixed rule so your manual choice takes priority. Resume restores the fixed room target. Change the fixed value in this rule.', 'small-note'));
-    else toggle(limits, 'Pause after a manual Nest target change', 'Off keeps the selected sensor group active and adjusts its desired room temperature by the same increase or decrease. On pauses all temperature groups for this thermostat until you Resume automatic control.', rule.manualTargetBehavior === 'pause', (value) => { rule.manualTargetBehavior = value ? 'pause' : 'follow'; }, () => ruleFieldHelp('Pause after a manual Nest target change', rule));
+    else {
+      const policyHelp = {
+        exact: 'Set the room target to the temperature you choose. Nest may show a different target as the rule compensates for your selected sensors.',
+        follow: 'Turn Nest up or down by one degree to move the room target by one degree. The two targets may differ.',
+        pause: 'Leave Nest in control after a manual change. Select Resume to use your sensor group again.',
+      };
+      const explanation = el('p', policyHelp[rule.manualTargetBehavior || 'exact'], 'small-note');
+      ruleInputField(limits, 'When someone changes the Nest temperature', rule.manualTargetBehavior || 'exact', (value) => {
+        rule.manualTargetBehavior = value; explanation.textContent = policyHelp[value];
+      }, { choices: [['exact', 'Set the desired room temperature — Recommended'],
+        ['follow', 'Adjust the desired room temperature by the same amount'], ['pause', 'Pause automatic temperature control']] });
+      limits.append(explanation);
+    }
+    ruleInputField(limits, 'Sensor recovery time (minutes)', rule.sensorGraceMinutes ?? 5, (value) => { rule.sensorGraceMinutes = value; },
+      { type: 'number', min: 2, max: 30, step: 1, description: 'Wait for missing sensors before restoring the previous Nest setting. Choose 2 to 30 minutes.' });
     const tuningLink = el('a', 'Review heating response & tuning in Settings', 'small-note'); tuningLink.href = '#settings'; limits.append(tuningLink);
     temperatureField(limits, 'Maximum target adjustment', rule.maximumOffset ?? 1.5, (value) => { rule.maximumOffset = value; }, { min: 0, max: 3, difference: true });
     ruleInputField(limits, 'Minimum update interval (minutes)', rule.minimumIntervalMinutes ?? 5, (value) => { rule.minimumIntervalMinutes = value; }, { type: 'number', min: 1, max: 60, step: 1 });
@@ -2302,7 +2318,36 @@ function renderSensorSetup(host, id, setup) {
   if (actions.childElementCount && state.dirty) section.append(el('p', 'Save or discard edits before changing Nest sensor settings.', 'small-note'));
   host.append(section);
 }
+const openTargetHistory = new Set();
 function renderHeatingFeedback(host, runtime) {
+  if (runtime?.heatingWarningSince) {
+    host.append(el('p', 'Heating has run below the room target for at least four hours, since ' +
+      new Date(runtime.heatingWarningSince).toLocaleString() + '. Check the desired temperature, sensors and heating system.', 'callout warning'));
+  }
+  if (runtime?.verifyingTarget) host.append(el('p', 'Checking the reported Nest target of ' + formatTemp(runtime.verifyingTarget.value) +
+    '. If the source stays unclear for one minute, automatic control pauses for review.', 'callout warning'));
+  if (Number.isFinite(runtime?.missingSince)) host.append(el('p', 'Waiting for sensor readings since ' +
+    new Date(runtime.missingSince).toLocaleTimeString() + '.', 'callout warning'));
+  if (runtime?.targetHistory?.length) {
+    const id = (host.id || 'overview') + '/' + runtime.id;
+    const history = el('details', undefined, 'target-history');
+    history.open = openTargetHistory.has(id);
+    history.addEventListener('toggle', () => {
+      if (!history.isConnected) return;
+      if (history.open) openTargetHistory.add(id); else openTargetHistory.delete(id);
+    });
+    history.append(el('summary', 'Temperature change history'));
+    const list = el('ol');
+    for (const item of runtime.targetHistory) {
+      const row = el('li');
+      row.append(el('small', new Date(item.at).toLocaleString()), el('strong', item.reason));
+      const change = Number.isFinite(item.before) && item.before !== item.after ? formatTemp(item.before) + ' → ' : '';
+      const room = Number.isFinite(item.after) ? 'Room target ' + change + formatTemp(item.after) : '';
+      const nest = Number.isFinite(item.nest) ? 'Nest ' + formatTemp(item.nest) : '';
+      row.append(el('span', [room, nest].filter(Boolean).join(' · '))); list.append(row);
+    }
+    history.append(list); host.append(history);
+  }
   const feedback = runtime?.feedback;
   if (!feedback || !Number.isFinite(feedback.expected)) return;
   host.append(el('p', (feedback.kind === 'schedule' ? 'Pending Nest schedule target: ' : 'Awaiting Nest target: ') + formatTemp(feedback.expected)));

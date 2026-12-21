@@ -213,7 +213,7 @@ try {
   assert.equal(await page.getByRole('switch', { name: 'Show climate rule temperature in Apple Home', exact: false }).first().isChecked(), false);
   await navigate(page, 'Climate rules', false);
   await openFirstRule(page);
-  assert.equal(await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).isChecked(), false);
+  assert.equal(await page.getByLabel('When someone changes the Nest temperature', { exact: true }).inputValue(), 'exact');
   const help = page.getByRole('button', { name: 'Help for Room target mode', exact: true });
   const tooltip = page.getByRole('tooltip');
   await help.hover(); await tooltip.waitFor();
@@ -271,10 +271,16 @@ try {
   await page.getByLabel('Rule name', { exact: true }).fill('Downstairs balance');
   assert.equal(await page.getByLabel('Room target mode', { exact: true }).inputValue(), 'follow');
   assert.equal(await page.getByLabel('Fixed room temperature (°C)', { exact: true }).count(), 0);
-  await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).check();
+  const behavior = page.getByLabel('When someone changes the Nest temperature', { exact: true });
+  assert.equal(await behavior.inputValue(), 'exact');
+  assert.equal(await behavior.locator('option').count(), 3);
+  await behavior.selectOption('follow');
+  assert.match(await page.locator('#rule-editor').innerText(), /move the room target by one degree/);
+  await behavior.selectOption('pause');
+  assert.equal(await page.getByLabel('Sensor recovery time (minutes)', { exact: true }).inputValue(), '5');
   await page.getByLabel('Room target mode', { exact: true }).selectOption('fixed');
   await page.getByLabel('Fixed room temperature (°C)', { exact: true }).fill('22');
-  assert.equal(await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).count(), 0);
+  assert.equal(await page.getByLabel('When someone changes the Nest temperature', { exact: true }).count(), 0);
   assert.match(await page.locator('#rule-editor').innerText(), /learning and automatic application are paused/);
   await page.getByLabel('Office sensor', { exact: false }).check();
   await page.getByText('2 sources · Maintain fixed room temperature · room target 22.0°C.', { exact: false }).waitFor();
@@ -295,7 +301,7 @@ try {
   await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
   await page.locator('#rule-runtime').getByText('Current room target: 22.0°C · Reported Nest target: 24.0°C', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Fixed room temperature (°C)', { exact: true }).inputValue(), '22', 'runtime targets never rewrite the saved editor value');
-  assert.equal(await page.getByRole('switch', { name: 'Pause after a manual Nest target change', exact: false }).count(), 0);
+  assert.equal(await page.getByLabel('When someone changes the Nest temperature', { exact: true }).count(), 0);
   manualRoomTarget = null;
   await page.getByRole('tab', { name: 'Home & away', exact: false }).click();
   await openFirstRule(page);

@@ -50,6 +50,7 @@ export async function checkRuleExplanations(page, output, label) {
             awayAt: mode === 'away-delay' ? now + 900000 : null, awaySince: now - 300000,
             overrideUntil: mode === 'override' ? now + 3600000 : null } } },
       { id: 'temperature-1', kind: 'temperature', name: 'Living balance', thermostatId: 'T1', enabled: true,
+        targetHistory: [{ at: now, before: 21, after: 22, nest: 23, reason: 'Wall thermostat · selected temperature' }],
         temperatureControl: 'interval', phase: 'waiting', reason: 'Waiting for the minimum heating-target update interval.',
         roomTemperature: 25.5, desiredTemperature: 22, nestTarget: 23, lastAction: { value: 23, status: 'confirmed' },
         explanation: { evaluatedAt, sources, average: 25.5,
@@ -153,7 +154,10 @@ export async function checkRuleExplanations(page, output, label) {
     await page.screenshot({ path: path.join(output, label + '-compact-overview.png'), fullPage: true });
     await card('living-fan').locator('summary').click();
     await page.locator('#overview-presence summary').click();
-    await page.locator('.temperature-controller').first().locator('summary').click();
+    await thermostatCard.locator('.temperature-controller > summary').click();
+    const history = thermostatCard.locator('.target-history');
+    await history.locator('summary').click();
+    assert.match(await history.innerText(), /Wall thermostat.*21.0.*22.0/s);
     const fanText = () => card('living-fan').textContent();
     assert.match(await fanText(), /On · 50%/);
     assert.match(await fanText(), /Equal average:.*25\.0.*26\.0.*25\.5/);

@@ -1,3 +1,5 @@
+import { temperatureEvidence } from './temperature-intent.js';
+
 // Preserve observation provenance separately from the last-known device values.
 // Version counters are diagnostic metadata until ordering across state types is established.
 export function climateFeedback(raw, type, generation, data) {
@@ -40,6 +42,7 @@ export function climateFeedback(raw, type, generation, data) {
   }
   const target = feedback.target_temperature_settings;
   return {
+    temperature: temperatureEvidence(traits, type, current),
     ready: required.every(current),
     invalidFields,
     generation,

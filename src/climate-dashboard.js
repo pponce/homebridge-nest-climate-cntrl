@@ -1,3 +1,4 @@
+import { preciseReadings } from './temperature-intent.js';
 import { NestSchedules } from './nest-schedules.js';
 // Authenticated local bridge between the running platform and Homebridge Settings.
 import http from 'node:http';
@@ -179,6 +180,7 @@ export class ClimateDashboard {
         safe[field] = undefined;
       }
     }
+    preciseReadings(safe, feedback, type);
     this.devices.set(serial, {
       ...previous,
       feedback: feedback ?? previous.feedback,

@@ -117,6 +117,7 @@ export function validateRuleDrafts(value) {
         'desiredTemperature',
         'targetMode',
         'manualTargetBehavior',
+        'sensorGraceMinutes',
         'ecoBehavior',
         'maximumOffset',
         'minimumIntervalMinutes',
@@ -138,6 +139,8 @@ export function validateRuleDrafts(value) {
         'Each rule needs a unique identifier.',
       );
       known.add(rule.id);
+      assert(rule.sensorGraceMinutes === undefined || (kind === 'temperature' && Number.isInteger(rule.sensorGraceMinutes)),
+        'Choose a whole number of minutes for temperature sensor recovery.');
       assert(kind !== 'presence' || rule.window === undefined, 'Time windows apply to temperature and fan rules.');
       assert(kind === 'temperature' || rule.targetMode === undefined, 'Room target modes apply to temperature rules.');
       assert(!windowError(rule.window), windowError(rule.window));
@@ -161,7 +164,7 @@ export function validateRuleDrafts(value) {
       }
       for (const [field, choices] of [
         ['aggregation', ['single', 'average']],
-        ['manualTargetBehavior', ['follow', 'pause']],
+        ['manualTargetBehavior', ['exact', 'follow', 'pause']],
         ['targetMode', ['follow', 'fixed']],
         ['ecoBehavior', ['suspend', 'pause']],
         ['logic', ['any', 'all']],
@@ -180,6 +183,7 @@ export function validateRuleDrafts(value) {
         ['desiredTemperature', 5, 35],
         ['maximumOffset', 0, 3],
         ['minimumIntervalMinutes', 1, 60],
+        ['sensorGraceMinutes', 2, 30],
         ['startGap', 0, 10],
         ['stopGap', 0, 10],
         ['fullSpeedGap', 0.1, 20],

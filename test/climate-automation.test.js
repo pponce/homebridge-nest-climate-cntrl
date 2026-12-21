@@ -26,6 +26,7 @@ test('a failed Apple Home status update cannot reject a background tick or stop 
 
 const temperatureRule = {
   id: 'rooms',
+  manualTargetBehavior: 'follow',
   kind: 'temperature',
   name: 'Downstairs',
   enabled: true,
@@ -161,6 +162,15 @@ test('overview explains bounded thermostat compensation and removes unavailable 
   assert.equal(f.rule('rooms').explanation.heating.calculatedTarget, null);
   assert.equal(f.rule('rooms').explanation.sources[1].temperature, null);
 });
+
+function reportDial(f, value, method = 'LOCAL', at = f.now() + 1, status = 'CONFIRMED') {
+  f.advance(1);
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: Math.round(value * 2) / 2 }, 'A', {
+    generation: 1, ready: true, invalidFields: [],
+    target: { generation: 1, receivedAt: f.now(), stateTypes: [status] },
+    temperature: { heat: value, method, at },
+  });
+}
 
 async function fixture(t, initial = { temperature: [temperatureRule] }) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'climate-engine-'));
@@ -393,19 +403,22 @@ test('whole-Fahrenheit commands accept half-Celsius feedback without masking a s
   await f.engine.tick();
   assert.equal(f.rule('rooms').paused, false);
   assert.equal(f.commands.length, 1);
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 22.5 }, 'A');
+  reportDial(f, (73 - 32) / 1.8);
   await f.engine.tick();
   assert.equal(f.rule('rooms').paused, false);
   assert.ok(Math.abs(f.rule('rooms').desiredTemperature - (21 + 1 / 1.8)) < 0.000001);
-  assert.equal(f.commands.length, 2, 'a confirmed manual step can immediately reconcile the bounded Fahrenheit target');
+  assert.equal(f.commands.length, 1, 'precise feedback already matches the calculated Fahrenheit target');
   await f.engine.tick();
-  assert.equal(f.commands.length, 2, 'rounded feedback does not repeat the manual adjustment');
+  assert.equal(f.commands.length, 1, 'rounded feedback does not repeat the manual adjustment');
 });
 
 test('sensor recovery cannot bypass the heating update interval after restoring a fallback target', async (t) => {
   const f = await fixture(t);
   await f.engine.tick();
   f.source('room').available = false;
+  await f.engine.tick();
+  assert.equal(f.commands.length, 1, 'a brief interruption cannot restore an old target');
+  f.advance(5 * minute);
   await f.engine.tick();
   assert.equal(f.commands.length, 2);
   f.source('room').available = true;
@@ -430,10 +443,10 @@ test('manual cloud target changes pause heating without restoring over the user'
   assert.equal(f.commands.length, 1);
 });
 
-test('the default follows native target changes without changing saved settings or sensor membership', async (t) => {
+test('the relative option follows native target changes without changing saved settings or sensor membership', async (t) => {
   const f = await fixture(t);
   await f.engine.tick();
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+  reportDial(f, 23.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').paused, false);
   assert.equal(f.rule('rooms').desiredTemperature, 22);
@@ -448,7 +461,7 @@ test('the default follows native target changes without changing saved settings 
   await f.engine.tick();
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 22, 'compensation acknowledgements cannot become manual adjustments');
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 22.5 }, 'A');
+  reportDial(f, 22.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 21);
   assert.equal(f.rule('rooms').paused, false);
@@ -509,14 +522,14 @@ test('the pause option covers HomeKit while duplicate target writes do not pause
 test('saved desired edits replace a temporary target while Resume retains the current room target', async (t) => {
   const f = await fixture(t);
   await f.engine.tick();
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+  reportDial(f, 23.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 22);
   f.rules({ temperature: [{ ...temperatureRule, desiredTemperature: 24 }] });
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 24);
   assert.equal(f.rule('rooms').targetSource, 'rule');
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 24.5 }, 'A');
+  reportDial(f, 24.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 25);
   await f.engine.control({ id: 'rooms', action: 'pause' });
@@ -528,7 +541,7 @@ test('saved desired edits replace a temporary target while Resume retains the cu
 test('the saved room target can be restored without pausing the sensor group', async (t) => {
   const f = await fixture(t);
   await f.engine.tick();
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+  reportDial(f, 23.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 22);
   await f.engine.control({ id: 'rooms', action: 'resetTarget' });
@@ -550,7 +563,7 @@ test('scheduled targets expire manual adjustments only after native feedback, wi
   f.rules({ temperature: [temperatureRule] });
   await f.engine.tick();
   await f.engine.tick();
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+  reportDial(f, 23.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 22);
   f.advance(minute);
@@ -679,7 +692,7 @@ test('future schedule edits preserve a manual room target until its current sche
   f.rules({ temperature: [temperatureRule] });
   await f.engine.tick();
   await f.engine.tick();
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+  reportDial(f, 23.5);
   await f.engine.tick();
   schedules[0].b['temp-min'] = 18;
   f.dashboard.update('T', 'Thermostat', { schedules }, 'A');
@@ -696,7 +709,7 @@ test('manual following keeps desired targets within heating limits', async (t) =
     f.rules({ temperature: [{ ...temperatureRule, desiredTemperature, sourceIds: ['room'] }] });
     await f.engine.tick();
     await f.engine.tick();
-    f.dashboard.update('T', 'Thermostat', { target_temperature_low: actual }, 'A');
+    reportDial(f, actual);
     await f.engine.tick();
     assert.equal(f.rule('rooms').desiredTemperature, expected);
     assert.equal(f.rule('rooms').paused, false);
@@ -746,6 +759,9 @@ test('missing inputs restore only owned settings and cannot be silently dropped 
   const f = await fixture(t);
   await f.engine.tick();
   f.source('room').available = false;
+  await f.engine.tick();
+  assert.equal(f.commands.length, 1, 'a brief interruption cannot restore an old target');
+  f.advance(5 * minute);
   await f.engine.tick();
   assert.equal(f.rule('rooms').phase, 'waiting');
   assert.equal(f.rule('rooms').temperatureControl, 'restoring');
@@ -1188,7 +1204,7 @@ test('missing Nest schedule time zone blocks heating and manual changes adjust t
   f.devices.push({ serialNumber: 'T', scheduleTimeZone: 'UTC' });
   await f.engine.tick();
   assert.equal(f.commands.length, 0);
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 20 }, 'A');
+  reportDial(f, 20);
   await f.engine.tick();
   assert.equal(f.rule('rooms').paused, false);
   assert.equal(f.rule('rooms').desiredTemperature, 18.5);
@@ -1855,7 +1871,7 @@ test('confirmed native and Apple Home manual changes reconcile current sensor co
     if (requests) {
       await f.engine.manualThermostatResult(requests, true);
     }
-    f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
+    reportDial(f, 23.5);
     await f.engine.tick();
     assert.equal(f.rule('rooms').desiredTemperature, 22);
     assert.equal(f.commands.at(-1).target_temperature_low, 22);
@@ -2136,7 +2152,7 @@ test('restart waits for sources and connection before continuing without a Resum
   await restarted.stop();
 });
 
-test('manual Nest changes during downtime keep the configured follow or pause policy', async (t) => {
+test('unverified changes during downtime retain room intent and respect pause policy', async (t) => {
   for (const behavior of ['follow', 'pause']) {
     const f = await fixture(t, { temperature: [{ ...temperatureRule, manualTargetBehavior: behavior }] });
     await f.engine.tick();
@@ -2144,7 +2160,10 @@ test('manual Nest changes during downtime keep the configured follow or pause po
     f.dashboard.update('T', 'Thermostat', { target_temperature_low: 23.5 }, 'A');
     const restarted = await restartFixture(f);
     assert.equal(restarted.snapshot().rules[0].paused, behavior === 'pause');
-    assert.equal(restarted.snapshot().rules[0].desiredTemperature, behavior === 'pause' ? 21 : 22);
+    assert.equal(restarted.snapshot().rules[0].desiredTemperature, 21);
+    if (behavior === 'follow') {
+      assert.equal(restarted.snapshot().rules[0].verifyingTarget.value, 23.5);
+    }
     await restarted.stop();
   }
 });
@@ -2360,8 +2379,8 @@ test('physical target changes at a group boundary follow the outgoing desired te
   const f = await fixture(t, { temperature: rules });
   await f.engine.evaluate();
   const before = f.dashboard.devices.get('T').data.target_temperature_low;
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: before + 1 }, 'A');
   f.advance(5 * minute);
+  reportDial(f, before + 1);
   await f.engine.evaluate();
   assert.equal(f.rule('day').desiredTemperature, 22);
   assert.equal(f.rule('day').paused, false);
@@ -3351,7 +3370,7 @@ test('Follow starts at the reported thermostat target and retains room intent th
   assert.equal(f.commands[0].target_temperature_low, 20.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 19);
-  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 21.5 }, 'A');
+  reportDial(f, 21.5);
   await f.engine.tick();
   assert.equal(f.rule('rooms').desiredTemperature, 20);
   await f.engine.persist();
@@ -3615,4 +3634,198 @@ test('temperature Resume gives only the current winning group an immediate adjus
   await f.engine.tick();
   assert.equal(f.rule('day').temperatureControl, 'interval');
   assert.equal(f.commands.length, writes + 1, 'The next scheduled group does not inherit a Resume bypass');
+});
+
+const celsius = (value) => (value - 32) / 1.8;
+
+test('default exact control keeps a 72 F dial request at 72 with a warm sensor average', async (t) => {
+  const f = await fixture(t, {});
+  const rule = { ...temperatureRule, desiredTemperature: 25, maximumOffset: 0.5, minimumIntervalMinutes: 30 };
+  delete rule.manualTargetBehavior;
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 25, physical_temperature: 23, temperature_scale: 'F' }, 'A');
+  f.source('room').temperature = 22.975;
+  f.dashboard.update('S', 'TemperatureSensor', { current_temperature: 22.975 }, 'A');
+  f.rules({ temperature: [rule] });
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').manualTargetBehavior, 'exact');
+  reportDial(f, 22.27);
+  await f.engine.tick();
+  const state = f.rule('rooms');
+  assert.equal(state.nestTarget, 22.27);
+  assert.equal(state.desiredTemperature, celsius(72));
+  assert.equal(state.proposedTarget, celsius(72));
+  assert.equal(f.commands.length, 0);
+  assert.equal(state.targetHistory[0].before, 25);
+  assert.match(state.targetHistory[0].reason, /Wall thermostat/);
+  assert.equal(state.targetHistory[0].after, celsius(72));
+  const restarted = await restartFixture(f);
+  assert.deepEqual(restarted.snapshot().rules[0].targetHistory, state.targetHistory);
+  await restarted.stop();
+});
+
+test('native Apple Home follows exact choice while an active group can still compensate', async (t) => {
+  const f = await fixture(t, { temperature: [{ ...temperatureRule, manualTargetBehavior: 'exact' }] });
+  await f.engine.tick();
+  const request = await f.engine.manualThermostat('thermostat', { target_temperature_low: 20 });
+  await f.engine.manualThermostatResult(request, true);
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 20 }, 'A');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 20);
+  assert.equal(f.commands.at(-1).target_temperature_low, 21.5);
+  assert.ok(f.rule('rooms').targetHistory.some((entry) => entry.reason.includes('Apple Home')));
+});
+
+test('sensor outages have a grace period, a single refresh, then conditional restoration and safe recovery both ways', async (t) => {
+  for (const [baseline, changed] of [[66.2, 70.7], [70.7, 66.2]]) {
+    const f = await fixture(t, {});
+    let refreshes = 0;
+    f.dashboard.refresh = () => {
+      refreshes++;
+      return true;
+    };
+    f.dashboard.update('T', 'Thermostat', { target_temperature_low: celsius(baseline), temperature_scale: 'F' }, 'A');
+    f.rules({ temperature: [{ ...temperatureRule, desiredTemperature: celsius(72), maximumOffset: 0.5, minimumIntervalMinutes: 30 }] });
+    await f.engine.tick();
+    await f.engine.tick();
+    assert.equal(f.commands[0].target_temperature_low, celsius(72));
+    f.source('room').stale = true;
+    await f.engine.tick();
+    f.advance(2 * minute);
+    await f.engine.tick();
+    assert.equal(refreshes, 1);
+    assert.equal(f.commands.length, 1);
+    f.advance(3 * minute);
+    await f.engine.tick();
+    assert.equal(f.commands.length, 2);
+    assert.equal(f.commands[1].target_temperature_low, celsius(baseline));
+    f.source('room').stale = false;
+    await f.engine.tick();
+    f.advance(15000);
+    f.dashboard.update('T', 'Thermostat', { target_temperature_low: celsius(changed) }, 'A');
+    await f.engine.tick();
+    assert.equal(f.rule('rooms').desiredTemperature, celsius(72));
+    assert.equal(f.rule('rooms').verifyingTarget.value, celsius(changed));
+    f.advance(30000);
+    await f.engine.tick();
+    assert.equal(refreshes, 2);
+    f.advance(30000);
+    await f.engine.tick();
+    assert.equal(f.rule('rooms').paused, true);
+    assert.equal(f.rule('rooms').desiredTemperature, celsius(72));
+    assert.equal(f.commands.length, 2);
+  }
+});
+
+test('brief sensor loss, a transient target and stale Eco recovery never become preferences', async (t) => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  f.source('room').available = false;
+  await f.engine.tick();
+  f.advance(minute);
+  f.source('room').available = true;
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').missingSince, undefined);
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 19 }, 'A');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').verifyingTarget.value, 19);
+  f.dashboard.update('T', 'Thermostat', { target_temperature_low: 22.5 }, 'A');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').verifyingTarget, undefined);
+  assert.equal(f.commands.length, 1);
+  f.dashboard.update('T', 'Thermostat', { eco_mode: true, target_temperature_low: 17 }, 'A');
+  await f.engine.tick();
+  const ecoAt = f.now();
+  f.advance(15000);
+  f.dashboard.update('T', 'Thermostat', { eco_mode: false, target_temperature_low: 19 }, 'A');
+  await f.engine.tick();
+  reportDial(f, 21.5, 'LOCAL', ecoAt);
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 21);
+  assert.equal(f.commands.length, 1);
+  assert.equal(f.rule('rooms').verifyingTarget.value, 21.5);
+  reportDial(f, 20, 'ANDROID');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 22);
+  assert.equal(f.rule('rooms').verifyingTarget, undefined);
+});
+
+test('only confirmed fresh actions can change room intent and replayed cloud writes are ignored', async (t) => {
+  const f = await fixture(t, { temperature: [{ ...temperatureRule, manualTargetBehavior: 'exact' }] });
+  await f.engine.tick();
+  const original = f.now();
+  reportDial(f, 20, 'LOCAL', original, 'ACCEPTED');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 21);
+  reportDial(f, 20, 'SCHEDULE_LEARNING');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 21);
+  reportDial(f, 20, 'WEB');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 20);
+  await f.engine.tick();
+  reportDial(f, 22.5, 'IOS', original);
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 20);
+  reportDial(f, 22.5, 'IOS');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 20);
+  assert.equal(f.rule('rooms').verifyingTarget.value, 22.5);
+});
+
+test('an ambiguous half Fahrenheit degree cannot be rounded into a new preference', async (t) => {
+  const f = await fixture(t, {});
+  f.dashboard.update('T', 'Thermostat', { temperature_scale: 'F', target_temperature_low: 25 }, 'A');
+  f.rules({ temperature: [{ ...temperatureRule, desiredTemperature: 25, maximumOffset: 0.5, manualTargetBehavior: 'exact' }] });
+  await f.engine.tick();
+  reportDial(f, 22.5);
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 25);
+  assert.equal(f.rule('rooms').verifyingTarget.value, 22.5);
+  assert.equal(f.commands.length, 0);
+});
+
+test('sensor recovery duration requires whole minutes in the supported range', () => {
+  for (const sensorGraceMinutes of [1, 5.5, 31]) {
+    assert.throws(() => validateRuleDrafts({ temperature: [{ ...temperatureRule, sensorGraceMinutes }] }));
+  }
+  const rule = { ...temperatureRule, sensorGraceMinutes: 4, manualTargetBehavior: 'exact' };
+  assert.equal(validateRuleDrafts({ temperature: [rule] }).temperature[0].sensorGraceMinutes, 4);
+});
+
+test('reconnection refuses a stale actor and precise heating schedules keep their original value', async (t) => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  f.accounts[0].observing = false;
+  await f.engine.tick();
+  f.advance(5000);
+  reportDial(f, 20);
+  f.accounts[0].observing = true;
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').desiredTemperature, 21);
+  assert.equal(f.rule('rooms').verifyingTarget.value, 20);
+  const data = { schedules: { 0: { a: { time: 0, 'temp-min': 22.5 } } }, schedule_time_zone: 'UTC',
+    native_schedules: { modes: { heat: [{ day: 0, time: 0, heat: celsius(72) + 0.05 }] } } };
+  assert.equal(f.engine.schedule({ data }, 'T').entries[0]['temp-min'], celsius(72) + 0.05);
+});
+
+test('a repeated action timestamp cannot turn a sensor recovery into a new preference', async (t) => {
+  for (const outage of [false, true]) {
+    const f = await fixture(t);
+    await f.engine.tick();
+    await f.engine.tick();
+    const prior = f.now();
+    if (outage) {
+      f.source('room').available = false;
+    } else {
+      reportDial(f, 22.5, 'LOCAL', prior);
+    }
+    await f.engine.tick();
+    f.advance(15000);
+    f.source('room').available = true;
+    reportDial(f, 24, 'LOCAL', prior);
+    await f.engine.tick();
+    assert.equal(f.rule('rooms').desiredTemperature, 21);
+    assert.equal(f.rule('rooms').verifyingTarget.value, 24);
+    assert.equal(f.commands.length, 1);
+  }
 });

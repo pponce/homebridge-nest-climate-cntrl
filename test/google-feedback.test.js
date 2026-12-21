@@ -174,3 +174,29 @@ test('schedule feedback preserves the trait generation and receipt time separate
   assert.equal(result.schedules.heat_schedule_settings.generation, 1);
   assert.equal(result.schedules.cool_schedule_settings, undefined);
 });
+
+test('Google feedback keeps source precision, method and time but no actor identifiers', async () => {
+  const f = await setup();
+  const raw = 22.27;
+  try {
+    await f.send({ traitStates: [
+      f.trait('current_temperature', { temperatureValue: { temperature: { value: 22.36 } } }),
+      f.trait('target_temperature_settings', { enabled: { value: true }, targetTemperature: {
+        setpointType: 'SET_POINT_TYPE_HEAT', heatingTarget: { value: raw }, currentActorInfo: {
+          method: 'HVAC_ACTOR_METHOD_LOCAL', timeOfAction: { seconds: '1775000000', nanos: 250000000 },
+          originator: { resourceId: 'PRIVATE_ACTOR' },
+        },
+      } }, 'CONFIRMED', 3),
+    ] });
+    const device = f.dashboard.devices.get('TEST');
+    assert.equal(device.data.target_temperature_low, raw);
+    assert.equal(device.data.physical_temperature, 22.36);
+    assert.equal(device.feedback.temperature.method, 'LOCAL');
+    assert.equal(device.feedback.temperature.at, 1775000000250);
+    assert.ok(!JSON.stringify(device).includes('PRIVATE_ACTOR'));
+    await f.send({ traitStates: [f.trait('eco_mode_state', { ecoMode: 'ECO_MODE_MANUAL_ECO' })] });
+    assert.equal(f.dashboard.devices.get('TEST').feedback.temperature.heat, null);
+  } finally {
+    await f.finish();
+  }
+});

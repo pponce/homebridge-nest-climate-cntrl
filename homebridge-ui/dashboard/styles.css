@@ -770,3 +770,9 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 .heating-comparison table { width: 100%; table-layout: fixed; font-size: 12px; }
 .heating-comparison th, .heating-comparison td { white-space: normal; overflow-wrap: anywhere; padding: 8px 5px; }
 .heating-comparison th:first-child { width: 48%; }
+
+.target-history { margin-block: .75rem; min-width: 0; }
+.target-history > summary { cursor: pointer; font-weight: 650; padding-block: .5rem; }
+.target-history > ol { max-height: 19rem; overflow: auto; margin: 0; padding: 0 .25rem; }
+.target-history > ol > li { display: grid; gap: .2rem; padding: .65rem 0; border-bottom: 1px solid currentColor; overflow-wrap: anywhere; }
+.target-history > ol > li > small { opacity: .8; }
