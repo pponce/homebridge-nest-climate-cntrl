@@ -1234,3 +1234,31 @@ test('native schedule writes require authentication, origin and CSRF and propaga
   };
   assert.equal((await call(server, '/api/schedules', request)).status, 400);
 });
+
+test('account reconnect requires an authenticated same-origin POST, CSRF and only a runtime account ID', async (t) => {
+  const state = await fixture(t);
+  const calls = [];
+  state.dashboard.reconnect = (id) => {
+    calls.push(id);
+    return id === 'A';
+  };
+  const server = new WebDashboard({ ...state, platformConfig: state.block });
+  t.after(() => server.stop());
+  await server.auth.setup({ username: 'admin', password: 'test-password' });
+  const login = await call(server, '/api/login', { method: 'POST', body: { username: 'admin', password: 'test-password' } });
+  const request = { method: 'POST', cookie: login.headers['set-cookie'].split(';')[0], csrf: login.data.csrfToken, body: { id: 'A' } };
+  const route = '/api/accounts/reconnect';
+  assert.equal((await call(server, route, { ...request, cookie: undefined })).status, 401);
+  assert.equal((await call(server, route, { ...request, csrf: undefined })).status, 403);
+  assert.equal((await call(server, route, { ...request, origin: 'https://other.local' })).status, 403);
+  assert.equal((await call(server, route, { ...request, method: 'GET', body: undefined })).status, 404);
+  for (const body of [{}, { id: '' }, { id: 'A', credential: 'private' }]) {
+    assert.equal((await call(server, route, { ...request, body })).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await call(server, route, { ...request, body: { id: 'missing' } })).status, 409);
+  const accepted = await call(server, route, request);
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(accepted.data, { accepted: true });
+  assert.deepEqual(calls, ['missing', 'A']);
+});

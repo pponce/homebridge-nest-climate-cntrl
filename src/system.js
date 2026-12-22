@@ -196,9 +196,14 @@ export default class NestAccfactory {
               name: account.name,
               authorised: account.authorised === true,
               authMethod: account.authMethod ?? account.type,
-              observing: account.climateObserving === true,
+              observing: account.authorised === true && account.climateObserving === true,
+              connecting: account.connecting === true,
+              authFailure: account.authFailure ?? null,
+              retryAt: account.retryAt ?? null,
+              manualRetryAt: account.manualRetryAt ?? null,
               lastUpdate: account.climateLastUpdate ?? null,
             })),
+          reconnect: (id) => !this.#stopping && this.#connections?.reconnect(id),
           command: (id, values, origin) => this.#set(this.#rawData?.[id]?.connection, id, values, origin),
           refresh: (id) => {
             const raw = this.#rawData?.[id];
@@ -340,6 +345,7 @@ export default class NestAccfactory {
   #createConnections() {
     return Connections.fromConfig(this.config, {
       log: this.log,
+      onInvalidated: (uuid) => this.dashboard?.invalidate(uuid),
       onAuthorised: async (uuid, connection, details = {}) => {
         // Nest REST requests use the live account credentials and keep their existing loop.
         if (details?.wasAuthorised !== true) {
@@ -379,6 +385,12 @@ export default class NestAccfactory {
       // Not a valid connection object and/or we're not authorised
       return;
     }
+
+    // Late responses from the previous session cannot end or feed a reconnected session.
+    const generation = connection.subscribeGeneration;
+    const active = () => this.#connections?.get(uuid) === connection && connection.authorised === true &&
+      connection.subscribeGeneration === generation;
+    const requestToken = connection.token;
 
     // By default, setup for a full data read from the Nest API
     let subscribeJSONData = undefined;
@@ -431,6 +443,9 @@ export default class NestAccfactory {
     )
       .then((response) => response.json())
       .then(async (data) => {
+        if (!active()) {
+          return;
+        }
         let changedData = new Map(); // Map of objectKey to { fields: Set(...) }
         let objects = [];
 
@@ -556,6 +571,9 @@ export default class NestAccfactory {
         connection.subscribeRetryDelay = undefined;
       })
       .catch((error) => {
+        if (!active() || connection.token !== requestToken) {
+          return;
+        }
         subscribeFailed = true;
 
         // Attempt to extract HTTP status code from error cause or error object
@@ -589,7 +607,7 @@ export default class NestAccfactory {
       })
       .finally(() => {
         // Only continue the subscription loop if this exact connection is still active and authorised.
-        if (this.#connections?.get(uuid) === connection && connection.authorised === true) {
+        if (active()) {
           let subscribeDelay = API_STREAM_LOOP_INTERVAL;
 
           if (subscribeFailed === true) {

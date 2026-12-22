@@ -691,6 +691,7 @@ export class ClimateAutomation {
       }
       try {
         if (state.rule.kind === 'temperature') {
+          state.evaluatedAt = this.now();
           await this.temperature(state);
         } else if (state.rule.kind === 'fan') {
           await this.fan(state);
@@ -987,6 +988,23 @@ export class ClimateAutomation {
   connected(device) {
     const account = this.live.accounts.find((entry) => entry.id === device?.account);
     return Boolean(device && account?.authorised && account.observing && !device.needsUpdate && device.data.online === true);
+  }
+
+  connectionReason(device) {
+    const account = this.live.accounts.find((entry) => entry.id === device?.account);
+    if (!device || !account) {
+      return 'Waiting for Nest to report this thermostat and its account.';
+    }
+    if (!account.authorised) {
+      return account.authFailure?.requiresAction ?
+        'Account authorization failed. Check the account settings or select Reconnect.' :
+        'Waiting for Nest account authorization. Automatic control resumes after fresh device updates.';
+    }
+    if (!account.observing) {
+      return 'Waiting for the Nest account to receive device updates.';
+    }
+    return device.needsUpdate ? 'Waiting for fresh thermostat data from Nest.' :
+      'Nest has not confirmed that the thermostat is online.';
   }
 
   temperatureInputs(rule, sources = this.sources) {
@@ -1474,7 +1492,7 @@ export class ClimateAutomation {
       state.temperatureControl = lease?.pending ? 'updating' : 'waiting';
       state.reason = lease?.feedbackRefreshed ?
         'Refreshing Nest feedback to confirm the accepted heating target. The temperature command is not repeated.' :
-        'Thermostat connection unavailable. Nest may retain its last target.';
+        this.connectionReason(device) + ' Nest may retain its last target.';
       return;
     }
     if (state.reconnecting) {

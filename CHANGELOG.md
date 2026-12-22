@@ -1,4 +1,14 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.23
+
+**Recover Nest account connections and see when readings were last confirmed.**
+
+- Google sign-in retries temporary failures, including HTTP 400, 401 and 403 responses without an explicit credential rejection. Repeated client errors gradually slow to one attempt every 15 minutes. An explicit rejection such as `invalid_grant` stops automatic retries.
+- Select **Reconnect** in the account warning or under **Settings → Account connections** to sign in again with the saved credentials for one account. This works in Homebridge and the standalone dashboard without restarting the bridge.
+- Account warnings show the failed step, a safe error code and the next retry time or the action needed. The Homebridge log records the failure and recovery without including provider response bodies or credentials.
+- Losing authorization clears the live connection indicator. Temperature rules wait for fresh device data and distinguish account issues from a thermostat waiting for feedback or reporting offline.
+- Thermostat cards identify last known readings during disconnection and flag temperature readings at least 15 minutes old. Rule details include the date and time of the last device update.
+
 ## v0.6.22
 
 **Choose how a manual Nest change affects the desired room temperature.**

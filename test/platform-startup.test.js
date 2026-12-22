@@ -104,6 +104,7 @@ test('configured startup is idempotent and standalone web access remains off by 
 test('dashboard recovery refreshes the active Google observer and invalidates its cached devices without commands', async (t) => {
   const f = await fixture(t, { options: { useNestAPI: false, eveHistory: false } });
   let authorise;
+  let invalidate;
   let consume;
   let refreshed = 0;
   let canRefresh = true;
@@ -124,12 +125,14 @@ test('dashboard recovery refreshes the active Google observer and invalidates it
   };
   const connections = new Map([['A', connection]]);
   connections.start = () => {};
+  connections.reconnect = (id) => id === 'A';
   connections.shutdown = () => {
     connection.authorised = false;
     pending.resolve({ status: 0 });
   };
   t.mock.method(Connections, 'fromConfig', (config, supplied) => {
     authorise = supplied.onAuthorised;
+    invalidate = supplied.onInvalidated;
     return connections;
   });
   await f.callbacks.get('didFinishLaunching')();
@@ -149,6 +152,18 @@ test('dashboard recovery refreshes the active Google observer and invalidates it
   connection.authorised = false;
   assert.equal(dashboard.refresh('DEVICE_T'), false);
   assert.equal(refreshed, 2);
+  connection.climateObserving = true;
+  connection.authFailure = { stage: 'Google sign-in', code: 'HTTP 400', requiresAction: false, at: 100 };
+  connection.retryAt = 15100;
+  dashboard.update('T', 'Thermostat', { hvac_state: 'off' }, 'A');
+  invalidate('A');
+  const view = dashboard.snapshot().accounts[0];
+  assert.equal(view.observing, false);
+  assert.equal(view.retryAt, 15100);
+  assert.equal(view.authFailure.code, 'HTTP 400');
+  assert.equal(dashboard.devices.get('T').needsUpdate, true);
+  assert.equal(dashboard.reconnect('A'), true);
+  assert.equal(dashboard.reconnect('missing'), false);
 });
 
 test('connection preparation failures are caught at the Homebridge event boundary', async (t) => {

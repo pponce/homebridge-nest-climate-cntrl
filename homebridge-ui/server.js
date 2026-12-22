@@ -32,7 +32,7 @@ class ClimateUi extends HomebridgePluginUiServer {
     this.onRequest('/climate', (payload) => {
       const routes = { '/status': ['GET'], '/config': ['GET', 'PUT'], '/config/stage': ['POST'], '/sources': ['GET'],
         '/command': ['POST'], '/schedules': ['POST'], '/rules/command': ['POST'], '/heating-response': ['GET'],
-        '/heating-response/apply': ['POST'], '/bridge/restart': ['GET', 'POST'] };
+        '/heating-response/apply': ['POST'], '/bridge/restart': ['GET', 'POST'], '/accounts/reconnect': ['POST'] };
       if (!payload || !routes[payload.route]?.includes(payload.method) ||
           Object.keys(payload).some((key) => !['route', 'method', 'body'].includes(key))) {
         throw new RequestError('Unsupported climate request.', { status: 400 });

@@ -536,13 +536,79 @@ async function sendCommand(device, action, value, control) {
   } catch (error) { notice(error.message, 'danger'); }
   finally { if (control.isConnected) control.disabled = !usable(device); }
 }
+const reconnecting = new Set();
+function dated(timestamp) {
+  return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : 'No update received';
+}
+function oldReading(timestamp) {
+  return Number.isFinite(timestamp) && (state.status.generatedAt || Date.now()) - timestamp >= 15 * 60000;
+}
+function receiving(account) {
+  return state.live && account?.authorised && account.observing;
+}
+function accountMessage(account) {
+  const failure = account.authFailure;
+  if (reconnecting.has(account.id) || account.connecting && (!account.authorised || failure)) return 'Reconnecting with the saved credentials…';
+  if (failure) {
+    const detail = failure.stage + ' · ' + failure.code + ' · ' + dated(failure.at) + '. ';
+    if (failure.requiresAction) return detail + 'Automatic retries stopped. Try Reconnect or review the saved account in Homebridge.';
+    return detail + (Number.isFinite(account.retryAt) ? 'Next automatic attempt at ' + dated(account.retryAt) + '.' : 'Waiting to retry.');
+  }
+  if (!account.authorised) return 'Waiting for account authorization.';
+  if (!account.observing) return 'Authorized. Waiting for fresh device updates.';
+  return '';
+}
+function reconnectButton(account) {
+  const busy = account.connecting || reconnecting.has(account.id);
+  const control = button(busy ? 'Reconnecting…' : 'Reconnect', async () => {
+    if (!state.live || state.restarting || reconnecting.has(account.id)) return;
+    const session = state.session;
+    reconnecting.add(account.id);
+    renderConnection(); renderAccounts();
+    try {
+      await api('/accounts/reconnect', { method: 'POST', body: { id: account.id } });
+      if (session === state.session) toast('Reconnect requested. Checking the account…');
+    } catch (error) {
+      if (session === state.session) toast(error.message);
+    } finally {
+      reconnecting.delete(account.id);
+      for (const delay of [0, 2500, 8000, 16000]) {
+        setTimeout(async () => {
+          if (session !== state.session || state.restarting || $('app').hidden) return;
+          await readStatus();
+          if (session === state.session) renderLive();
+        }, delay);
+      }
+    }
+  });
+  control.disabled = busy || state.restarting || account.manualRetryAt > (state.status.generatedAt || Date.now());
+  control.setAttribute('aria-label', control.textContent + ' ' + account.name);
+  return control;
+}
 function renderConnection() {
   const accounts = state.status.accounts || [];
-  const connected = state.live && accounts.some((account) => account.authorised && account.observing);
-  const label = connected ? 'Connected' : state.live ? 'Waiting for Nest' : 'Unavailable';
-  $('connection-state').textContent = label; $('connection-state').className = 'status-pill ' + (connected ? 'good' : 'warn');
+  const alerts = $('account-alerts');
+  alerts.replaceChildren();
+  for (const account of state.live ? accounts : []) {
+    const message = accountMessage(account);
+    if (!message) continue;
+    const row = el('div', undefined, 'callout warning account-alert');
+    const body = el('div');
+    const title = account.authFailure ? (account.authorised ? 'Authorization refresh failed' : 'Authorization failed') :
+      account.authorised ? 'Waiting for Nest updates' : 'Connecting to Nest';
+    body.append(el('strong', account.name + ' · ' + title), el('p', message));
+    if (!receiving(account)) body.append(el('p', 'Readings may be out of date. Last account update · ' + dated(account.lastUpdate)));
+    row.append(body, reconnectButton(account));
+    alerts.append(row);
+  }
+  alerts.hidden = !alerts.childElementCount;
+  const connected = accounts.filter(receiving).length;
+  const all = connected > 0 && connected === accounts.length && alerts.hidden;
+  const label = !state.live ? 'Unavailable' : all ? 'Connected' : connected ? 'Check accounts' :
+    accounts.some((a) => a.authFailure) ? 'Authorization failed' : 'Waiting for Nest';
+  $('connection-state').textContent = label; $('connection-state').className = 'status-pill ' + (all ? 'good' : 'warn');
   $('connection-state').title = label;
-  $('last-updated').textContent = state.live ? 'Updated ' + when(state.status.generatedAt) : 'Live updates unavailable';
+  $('last-updated').textContent = state.live ? 'Dashboard refreshed ' + when(state.status.generatedAt) : 'Live updates unavailable';
 }
 function nestSensorName(id) {
   if (id === null) return 'Current sensor not reported';
@@ -739,7 +805,13 @@ function renderThermostats() {
     const facts = el('div', undefined, 'device-facts');
     if (Number.isFinite(data.current_humidity)) { const fact = el('span'); fact.append(icon('droplet'), document.createTextNode(Math.round(data.current_humidity) + '% humidity')); facts.append(fact); }
     const updated = el('span'); updated.append(icon('clock'), document.createTextNode(when(device.lastUpdate))); facts.append(updated);
-    main.append(top, row, facts); card.append(main);
+    main.append(top);
+    const temperatureAt = device.feedback?.temperatureReceivedAt ?? device.lastUpdate;
+    if (!available || oldReading(temperatureAt)) {
+      main.append(el('p', (!available ? 'Last known readings' : 'Temperature may be out of date') +
+        ' · ' + dated(temperatureAt), 'reading-warning'));
+    }
+    main.append(row, facts); card.append(main);
     const controls = el('div', undefined, 'thermostat-controls'); const actions = el('div', undefined, 'control-row');
     if (typeof data.eco_mode === 'boolean') {
       const value = ecoPending ? ecoCommand.value : data.eco_mode;
@@ -1625,10 +1697,22 @@ $('pause-on-restart').addEventListener('change', () => { if (state.config) { (st
 $('eve-history').addEventListener('change', () => { if (state.config) { (state.config.options ??= {}).eveHistory = $('eve-history').checked; markDirty(); } });
 function renderAccounts() {
   $('account-list').replaceChildren();
-  for (const [index, account] of (state.envelope?.accounts || []).entries()) {
-    const live = state.status.accounts?.find((entry) => entry.name === account.name) || state.status.accounts?.[index];
-    const row = el('div', undefined, 'account-row'); const label = el('div'); label.append(el('strong', account.name || 'Nest account'), el('small', account.authMethod === 'refreshToken' ? 'Existing legacy Google refresh token' : account.type === 'nest' ? 'Nest access token' : 'Google account'));
-    const states = el('div', undefined, 'account-states'); states.append(pill(live?.authorised ? 'Authorized' : account.configured ? 'Authorization pending' : 'Setup needed', live?.authorised ? 'good' : 'warn'), pill(state.live && live?.observing ? 'Receiving updates' : 'No live updates', state.live && live?.observing ? 'good' : 'neutral'));
+  const available = state.live ? [...(state.status.accounts || [])] : [];
+  for (const account of state.envelope?.accounts || []) {
+    const match = available.findIndex((entry) => entry.name === account.name);
+    const live = match < 0 ? null : available.splice(match, 1)[0];
+    const row = el('div', undefined, 'account-row'); const label = el('div');
+    label.append(el('strong', account.name || 'Nest account'), el('small', account.authMethod === 'refreshToken' ?
+      'Existing legacy Google refresh token' : account.type === 'nest' ? 'Nest access token' : 'Google account'));
+    if (live) label.append(el('small', 'Last account update · ' + dated(live.lastUpdate)));
+    const message = live && accountMessage(live);
+    if (message) label.append(el('small', message));
+    const states = el('div', undefined, 'account-states');
+    const status = !state.live ? 'Unavailable' : live?.authorised ? 'Authorized' : live?.authFailure ? 'Authorization failed' :
+      account.configured ? 'Authorization pending' : 'Setup needed';
+    states.append(pill(status, live?.authorised ? 'good' : 'warn'),
+      pill(receiving(live) ? 'Receiving updates' : 'No live updates', receiving(live) ? 'good' : 'neutral'));
+    if (message) states.append(reconnectButton(live));
     row.append(label, states); $('account-list').append(row);
   }
   if (!(state.envelope?.accounts || []).length) $('account-list').append(el('p', 'Add your Nest or Google account in Homebridge to begin.', 'small-note'));
@@ -2369,7 +2453,12 @@ function renderRuleRuntime(rule) {
   if (current?.kind === 'temperature') host.append(el('p', temperatureTargetLabel(current)));
   if (current?.kind === 'temperature' && Number.isFinite(current?.nestTarget)) host.append(el('p', 'Current room target: ' + formatTemp(current.desiredTemperature) + ' · Reported Nest target: ' + formatTemp(current.nestTarget)));
   if (current?.kind === 'temperature' && Number.isFinite(current.lastAction?.value)) host.append(el('p', 'Last requested Nest target: ' + formatTemp(current.lastAction.value)));
-  if (Number.isFinite(current?.nestUpdatedAt)) host.append(el('p', 'Last Nest device update: ' + new Date(current.nestUpdatedAt).toLocaleTimeString()));
+  if (Number.isFinite(current?.nestUpdatedAt)) {
+    const device = thermostats().find((item) => item.serial === current.thermostatId);
+    const stale = !device || !usable(device) || oldReading(current.nestUpdatedAt);
+    host.append(el('p', 'Last Nest device update: ' + dated(current.nestUpdatedAt) +
+      (stale ? ' · Last known values may be out of date.' : ''), stale ? 'reading-warning' : ''));
+  }
   renderHeatingFeedback(host, current);
   if (current?.kind === 'temperature' && current.targetSource === 'manual') host.append(el('p', current.hasSchedule ?
     'Manual room-temperature adjustment · until the next confirmed Nest schedule target.' : 'Manual room-temperature adjustment · until another target change or Resume.'));

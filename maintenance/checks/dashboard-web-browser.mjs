@@ -171,6 +171,40 @@ try {
   await page.getByRole('button', { name: 'Sign in', exact: false }).click();
   await page.getByText('Connected', { exact: true }).waitFor();
   await page.getByRole('heading', { name: 'Living room', exact: true }).waitFor();
+  // A cached observing flag must not override an account failure. Verify a real reconnect click
+  // on a narrow viewport and require new device information before dismissing the warnings.
+  const recovery = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  let reconnects = 0;
+  await recovery.route('**/api/status', (route) => {
+    const data = snapshot();
+    if (!reconnects) {
+      Object.assign(data.accounts[0], { authorised: false, observing: true, retryAt: Date.now() + 60000,
+        authFailure: { stage: 'Nest session', code: 'HTTP 403', at: Date.now() - 30000 } });
+      data.devices[0].lastUpdate -= day;
+    } else {
+      data.devices[1].feedback = { temperatureReceivedAt: Date.now() - 20 * 60000 };
+    }
+    return route.fulfill({ json: data });
+  });
+  await recovery.route('**/api/accounts/reconnect', (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()['x-csrf-token'], csrf);
+    assert.deepEqual(route.request().postDataJSON(), { id: 'A' });
+    reconnects++;
+    return route.fulfill({ status: 202, json: { accepted: true } });
+  });
+  await recovery.goto(base);
+  await recovery.locator('#account-alerts').getByText(/Next automatic attempt/).waitFor();
+  assert.match(await recovery.locator('#account-alerts').innerText(), /HTTP 403/);
+  assert.doesNotMatch(await recovery.locator('#account-list').textContent(), /Receiving updates/);
+  assert.equal(await recovery.locator('#thermostats .reading-warning').count(), 2);
+  assert.equal(await recovery.evaluate(() => document.body.scrollWidth <= window.innerWidth), true);
+  await recovery.locator('#account-alerts button').click();
+  await recovery.getByText('Connected', { exact: true }).waitFor();
+  assert.equal(reconnects, 1);
+  assert.equal(await recovery.locator('#account-alerts').isVisible(), false);
+  assert.equal(await recovery.locator('#thermostats .reading-warning').count(), 1);
+  await recovery.close();
   await checkSessionStartup(browser, base);
   await checkRuleExplanations(page, output, 'standalone');
   await checkRuleCards(page, output, 'standalone');

@@ -89,11 +89,12 @@ export class RuntimeLedger {
 }
 
 export class ClimateDashboard {
-  constructor(storage, { accounts, command, refresh, log }) {
+  constructor(storage, { accounts, command, refresh, reconnect, log }) {
     this.directory = path.join(storage, 'nest-climate');
     this.accounts = accounts;
     this.command = command;
     this.refresh = refresh;
+    this.reconnect = reconnect;
     this.log = log;
     this.devices = new Map();
     this.ledger = new RuntimeLedger();

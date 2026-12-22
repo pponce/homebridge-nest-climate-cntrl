@@ -46,17 +46,50 @@ const CONNECTION_RETRY_INITIAL = 15000; // First retry delay after auth/refresh 
 const CONNECTION_RETRY_MAX = 60000; // Maximum retry delay after repeated failures
 const CONNECTION_REFRESH_FALLBACK = 3600; // Fallback refresh delay in seconds when endpoint expiry is unavailable
 
+// Only known codes may leave the authentication boundary. The HTTP wrapper can
+// include request URLs and provider responses in its errors, including credentials.
+const REJECTED = ['USER_LOGGED_OUT', 'invalid_grant', 'invalid_client', 'ERR_INVALID_URL'];
+const KNOWN_ERRORS = [
+  ...REJECTED, 'temporarily_unavailable', 'server_error', 'EAI_AGAIN', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'MISSING_OAUTH_TOKEN', 'MISSING_JWT', 'INVALID_SESSION',
+];
+
+function failureCode(error) {
+  let code = error?.code ?? error?.cause?.code;
+  const status = error?.status ?? code;
+  // OAuth errors can arrive in the body of an HTTP 400 instead of a successful response.
+  if (typeof error?.body === 'string' && error.body.length < 16384) {
+    try {
+      const detail = JSON.parse(error.body)?.error;
+      if (KNOWN_ERRORS.includes(detail)) {
+        return detail;
+      }
+    } catch {
+      // Use the HTTP status for non-JSON errors.
+    }
+  }
+  if (KNOWN_ERRORS.includes(code)) {
+    return code;
+  }
+  if (Number.isInteger(status) && status >= 400 && status <= 599) {
+    return 'HTTP ' + status;
+  }
+  return error?.name === 'TimeoutError' ? 'TIMEOUT' : 'AUTH_REQUEST_FAILED';
+}
+
 export default class Connections {
   // Internal connection registry
   #connections = new Map();
   #config = {};
   #log = undefined;
   #onAuthorised = undefined;
+  #onInvalidated;
 
   constructor(options = {}) {
     if (options !== null && typeof options === 'object') {
       this.#config = options?.config ?? {};
       this.#log = options?.log;
+      this.#onInvalidated = options.onInvalidated;
       this.#onAuthorised = typeof options?.onAuthorised === 'function' ? options.onAuthorised : undefined;
     }
   }
@@ -200,6 +233,20 @@ export default class Connections {
     return true;
   }
 
+  reconnect(uuid) {
+    const connection = this.#connections.get(uuid);
+    if (!connection || connection.connecting || Date.now() < connection.manualRetryAt ||
+      (connection.authorised && connection.climateObserving && !connection.authFailure)) {
+      return false;
+    }
+    clearTimeout(connection.timer);
+    connection.manualRetryAt = Date.now() + CONNECTION_RETRY_INITIAL;
+    connection.allowRetry = true;
+    connection.retryDelay = CONNECTION_RETRY_INITIAL;
+    void this.#run(uuid);
+    return true;
+  }
+
   markUnauthorised(uuid, reason = '') {
     let connection = this.#connections.get(uuid);
 
@@ -207,15 +254,8 @@ export default class Connections {
       return false;
     }
 
-    connection.authorised = false;
-    connection.allowRetry = true;
-
-    if (reason !== '') {
-      this.#log?.debug?.('Connection "%s" marked unauthorised: %s', connection.name, reason);
-    }
-
-    // Drop transient auth-bound resources before retrying with a fresh session.
-    this.#cleanupRuntime(uuid);
+    const code = ['nest-api-401', 'nest-api-403', 'google-api-16'].includes(reason) ? reason : 'SESSION_ENDED';
+    this.#recordFailure(uuid, 'Device updates', code, false, true);
 
     // Wake the lifecycle scheduler quickly instead of waiting for the old
     // refresh timer to fire.
@@ -234,6 +274,7 @@ export default class Connections {
 
     if (scheduleDelay > 0) {
       clearTimeout(connection.timer);
+      connection.retryAt = connection.authFailure ? Date.now() + scheduleDelay : null;
       connection.timer = setTimeout(() => this.#run(uuid), scheduleDelay);
       return true;
     }
@@ -242,20 +283,13 @@ export default class Connections {
       return false;
     }
 
+    connection.retryAt = null;
     connection.connecting = true;
 
     try {
       await this.connect(uuid);
     } catch (error) {
-      // connect() handles expected auth errors internally. This guard catches
-      // unexpected failures and lets the scheduler retry later.
-      this.#log?.debug?.(
-        'Unexpected connection lifecycle error for "%s": %s',
-        connection.name,
-        typeof error?.message === 'string' ? error.message : String(error),
-      );
-      connection.authorised = false;
-      connection.allowRetry = true;
+      this.#recordFailure(uuid, 'Account connection', failureCode(error), false, true);
     } finally {
       connection.connecting = false;
     }
@@ -265,14 +299,18 @@ export default class Connections {
       return;
     }
 
-    if (connection.authorised === true) {
+    if (connection.authorised === true && !connection.refreshFailed) {
       connection.retryDelay = CONNECTION_RETRY_INITIAL;
-      this.#run(uuid, connection.refreshFailed === true ? CONNECTION_RETRY_INITIAL : connection.refreshDelay);
+      this.#run(uuid, connection.refreshDelay);
       return true;
     }
 
     let retryDelay = Number.isFinite(Number(connection.retryDelay)) === true ? Number(connection.retryDelay) : CONNECTION_RETRY_INITIAL;
 
+    // Space out repeated client errors without permanently abandoning a working Google account.
+    if (connection.clientFailures >= 4) {
+      retryDelay = connection.clientFailures === 4 ? 300000 : 900000;
+    }
     connection.retryDelay = Math.min(retryDelay * 2, CONNECTION_RETRY_MAX);
     this.#run(uuid, retryDelay);
     return true;
@@ -281,6 +319,7 @@ export default class Connections {
   async #connectGoogle(uuid, isRetry, accountLabel) {
     let connection = this.#connections.get(uuid);
 
+    let stage = 'Google sign-in';
     try {
       // Acquire a Google OAuth access token from the configured auth method.
       let tokenData;
@@ -289,6 +328,7 @@ export default class Connections {
         tokenData = await exchangeGoogleRefreshToken(connection, fetchWrapper);
       } else {
         let tokenResponse = await fetchWrapper('get', connection.issueToken, {
+          timeout: 40000,
           headers: {
             Referer: 'https://accounts.google.com/',
             Cookie: connection.cookie,
@@ -303,27 +343,23 @@ export default class Connections {
       }
 
       if (typeof tokenData?.error === 'string') {
-        let error = new Error(
-          (tokenData?.detail ? String(tokenData.detail) : '') + (tokenData?.error ? ' (' + String(tokenData.error) + ')' : ''),
-        );
-        error.name = 'GoogleAuthError';
-        error.code = tokenData.error;
-        error.statusText = tokenData.detail || 'OAuth error';
-        throw error;
+        throw Object.assign(new Error('Google sign-in failed'), { code: tokenData.error });
       }
 
       if ((tokenData?.access_token?.trim?.() ?? '') === '') {
-        throw new Error('Google authentication returned no access token');
+        throw Object.assign(new Error('Missing Google token'), { code: 'MISSING_OAUTH_TOKEN' });
       }
 
       let oauthRefreshSeconds = Number(tokenData.expires_in) - 300;
       let googleRefreshSeconds = Number.isFinite(oauthRefreshSeconds) === true ? Math.min(Math.max(60, oauthRefreshSeconds), 3300) : 3300;
 
       // Convert the OAuth token into the JWT expected by the Nest session endpoint.
+      stage = 'Google to Nest exchange';
       let jwtResponse = await fetchWrapper(
         'post',
         'https://nestauthproxyservice-pa.googleapis.com/v1/issue_jwt',
         {
+          timeout: 40000,
           headers: {
             Referer: 'https://' + connection.referer,
             Origin: 'https://' + connection.referer,
@@ -345,10 +381,10 @@ export default class Connections {
       let jwtData = await jwtResponse.json();
 
       if ((jwtData?.jwt?.trim?.() ?? '') === '') {
-        this.#log?.debug?.('JWT response object', jwtData);
-        throw new Error('Missing jwt in JWT response');
+        throw Object.assign(new Error('Missing JWT'), { code: 'MISSING_JWT' });
       }
 
+      stage = 'Nest session';
       let sessionData = await this.#fetchSession(connection, 'Basic ' + jwtData.jwt, jwtData.jwt);
 
       // Store authorised runtime state and schedule token refresh.
@@ -362,14 +398,9 @@ export default class Connections {
         isRetry,
       );
     } catch (error) {
-      this.#handleConnectError(
-        uuid,
-        error,
-        ['USER_LOGGED_OUT', 'invalid_client', 'invalid_grant', 'ERR_INVALID_URL', 400, 401, 403],
-        'Token refresh failed using Google account for connection "%s"',
-        'Authorisation failed using Google account for connection "%s"',
-        accountLabel,
-      );
+      const code = failureCode(error);
+      const rejected = REJECTED.includes(code);
+      this.#recordFailure(uuid, stage, code, rejected, rejected || ['HTTP 400', 'HTTP 401', 'HTTP 403'].includes(code));
     }
   }
 
@@ -390,14 +421,9 @@ export default class Connections {
         isRetry,
       );
     } catch (error) {
-      this.#handleConnectError(
-        uuid,
-        error,
-        ['ERR_INVALID_URL', 401, 403],
-        'Token refresh failed using Nest account for connection "%s"',
-        'Authorisation failed using Nest account for connection "%s"',
-        accountLabel,
-      );
+      const code = failureCode(error);
+      const rejected = REJECTED.includes(code) || ['HTTP 401', 'HTTP 403'].includes(code);
+      this.#recordFailure(uuid, 'Nest session', code, rejected, rejected);
     }
   }
 
@@ -405,6 +431,7 @@ export default class Connections {
     // Both Google and legacy Nest auth flows finish by asking the Nest session
     // endpoint for the access token and service URLs used by runtime APIs.
     let response = await fetchWrapper('get', new URL('/session', 'https://' + connection.restAPIHost).href, {
+      timeout: 40000,
       headers: {
         Referer: 'https://' + connection.referer,
         Origin: 'https://' + connection.referer,
@@ -427,8 +454,7 @@ export default class Connections {
       (data?.userid?.trim?.() ?? '') === '' ||
       (data?.urls?.transport_url?.trim?.() ?? '') === ''
     ) {
-      this.#log?.debug?.('Nest session response object', data);
-      throw new Error('Nest session response is missing required account or transport data');
+      throw Object.assign(new Error('Invalid Nest session'), { code: 'INVALID_SESSION' });
     }
 
     return data;
@@ -444,7 +470,11 @@ export default class Connections {
       return;
     }
 
-    this.#log?.[isRetry === true ? 'debug' : 'success']?.(successMessage, connection.name);
+    if (connection.authFailure) {
+      this.#log?.success?.('Account authorization restored for "%s". Waiting for device updates.', connection.name);
+    } else {
+      this.#log?.[isRetry === true ? 'debug' : 'success']?.(successMessage, connection.name);
+    }
 
     // Drop old transports before installing the refreshed session.
     this.#cleanupRuntime(uuid);
@@ -454,6 +484,9 @@ export default class Connections {
     Object.assign(connection, {
       authorised: true,
       allowRetry: true,
+      authFailure: null,
+      retryAt: null,
+      clientFailures: 0,
       userID: sessionData.userid,
       transport_url: sessionData?.urls?.transport_url,
       weather_url: sessionData?.urls?.weather_url,
@@ -486,55 +519,35 @@ export default class Connections {
       // startup stay with the callback owner.
       await this.#onAuthorised(uuid, connection, { wasAuthorised, isRetry });
     } catch (error) {
-      this.#log?.debug?.(
-        'Authorised connection callback failed for connection "%s": %s',
-        connection?.name,
-        typeof error?.message === 'string' ? error.message : String(error),
-      );
+      this.#log?.debug?.('Authorised connection callback failed for connection "%s": %s', connection.name, failureCode(error));
     }
   }
 
-  #handleConnectError(uuid, error, nonRetryableCodes, retryErrorMessage, authErrorMessage, accountLabel) {
-    let connection = this.#connections.get(uuid);
-
-    if (connection === undefined) {
+  #recordFailure(uuid, stage, code, requiresAction, disconnect) {
+    const connection = this.#connections.get(uuid);
+    if (!connection) {
       return;
     }
 
-    let statusCode =
-      error?.code !== undefined && error?.code !== null
-        ? error.code
-        : error?.status !== undefined && error?.status !== null
-          ? error.status
-          : undefined;
-
-    let permanentFailure = nonRetryableCodes.includes(statusCode) === true;
-    let canKeepCurrentSession = connection.authorised === true && permanentFailure === false;
-
-    // A failed preemptive refresh must not interrupt a still-authorised
-    // connection. Keep its runtime state and schedule a short retry. Permanent
-    // credential failures and reactive refreshes clear derived credentials.
-    connection.allowRetry = permanentFailure === false;
-    connection.refreshFailed = canKeepCurrentSession;
-
-    if (canKeepCurrentSession === false) {
+    const previous = connection.authFailure;
+    connection.authFailure = { stage, code, requiresAction, at: Date.now() };
+    connection.clientFailures = /^HTTP 4/.test(code) ? (connection.clientFailures ?? 0) + 1 : 0;
+    connection.allowRetry = !requiresAction;
+    connection.refreshFailed = connection.authorised && !disconnect;
+    if (!connection.refreshFailed) {
       connection.authorised = false;
+      connection.climateObserving = false;
+      connection.subscribeGeneration = (connection.subscribeGeneration ?? 0) + 1;
+      clearTimeout(connection.subscribeTimer);
+      clearTimeout(connection.observeTimer);
       this.#cleanupRuntime(uuid);
+      this.#onInvalidated?.(uuid);
     }
-
-    // Treat anything other than explicit false as retryable.
-    let retryState = connection.allowRetry === false ? 'will not retry' : 'will retry';
-
-    // Debug log keeps exact failure detail available without making normal logs noisy.
-    this.#log?.debug?.(
-      'Failed to connect using %s credentials for connection "%s" %s: Error was "%s"',
-      accountLabel,
-      connection.name,
-      retryState,
-      typeof error?.message === 'string' ? error.message : String(error),
+    const repeat = previous?.code === code && previous.stage === stage;
+    this.#log?.[repeat ? 'debug' : 'error']?.(
+      '%s failed for "%s" (%s). %s', stage, connection.name, code,
+      requiresAction ? 'Automatic retries stopped. Check account settings or select Reconnect.' : 'Automatic retry scheduled.',
     );
-
-    this.#log?.error?.(connection.allowRetry === false ? authErrorMessage : retryErrorMessage, connection.name);
   }
 
   get size() {

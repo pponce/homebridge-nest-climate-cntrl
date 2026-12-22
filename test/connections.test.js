@@ -466,11 +466,12 @@ for (let [failure, retry] of [
     await setImmediate();
     assert.equal(connection.authorised, false);
     assert.equal(connection.allowRetry, retry);
-    let diagnostic = logs.find((entry) => entry[0] === 'debug');
-    assert.equal(diagnostic[2], 'Nest access-token');
-    assert.equal(diagnostic[4], retry === true ? 'will retry' : 'will not retry');
-    assert.equal(diagnostic[5], String(failure));
+    const expected = failure.status ? 'HTTP ' + failure.status : failure.code ?? 'AUTH_REQUEST_FAILED';
+    assert.equal(connection.authFailure.code, expected);
+    assert.equal(connection.authFailure.requiresAction, !retry);
     assert.equal(logs.at(-1)[0], 'error');
+    assert.equal(logs.at(-1)[4], expected);
+    assert.match(logs.at(-1)[5], retry ? /retry scheduled/ : /retries stopped/);
     context.mock.timers.tick(15000);
     await setImmediate();
     assert.equal(requests.mock.callCount(), retry === true ? 2 : 1);
@@ -498,7 +499,7 @@ for (let failure of [new Error('Fixture callback failure'), 'Fixture non-error c
     await manager.connect(uuid);
     assert.equal(connection.authorised, true);
     assert.equal(connection.token, session.access_token);
-    assert.equal(logs.at(-1)[2], failure.message ?? String(failure));
+    assert.equal(logs.at(-1)[2], 'AUTH_REQUEST_FAILED');
     assert.equal(logs.at(-1)[0].startsWith('Authorised connection callback failed'), true);
     await manager.connect(uuid);
     assert.equal(
@@ -540,14 +541,15 @@ test('Google refresh retains field-test endpoints and reports retry success at d
 for (let failure of [new Error('Fixture scheduler failure'), 'Fixture non-error scheduler failure']) {
   test('scheduler logs unexpected failures and falls back from invalid retry delays: ' + failure, async (context) => {
     let logs = [];
-    let { manager, uuid, connection } = setup(context, [account], { log: { debug: (...args) => logs.push(args) } });
+    const log = { debug: (...args) => logs.push(args), error: (...args) => logs.push(args) };
+    let { manager, uuid, connection } = setup(context, [account], { log });
     connection.retryDelay = NaN;
     let attempts = context.mock.method(manager, 'connect', async () => {
       throw failure;
     });
     manager.start(uuid);
     await setImmediate();
-    assert.equal(logs[0][2], failure.message ?? String(failure));
+    assert.equal(logs[0][3], 'AUTH_REQUEST_FAILED');
     assert.equal(connection.retryDelay, 30000);
     context.mock.timers.tick(14999);
     await setImmediate();
@@ -560,7 +562,8 @@ for (let failure of [new Error('Fixture scheduler failure'), 'Fixture non-error 
 
 test('invalidation logs its reason, replaces the refresh timer and releases pending ingestion work on shutdown', async (context) => {
   let logs = [];
-  let { manager, uuid, connection } = setup(context, [account], { log: { debug: (...args) => logs.push(args) } });
+  const log = { debug: (...args) => logs.push(args), error: (...args) => logs.push(args) };
+  let { manager, uuid, connection } = setup(context, [account], { log });
   let requests = context.mock.method(network, 'request', async () =>
     response(session),
   );
@@ -572,7 +575,7 @@ test('invalidation logs its reason, replaces the refresh timer and releases pend
   connection.observeTimer = setTimeout(() => scheduled++, 20000);
   assert.equal(manager.markUnauthorised(uuid, 'fixture-expired'), true);
   assert.notEqual(connection.timer, oldTimer);
-  assert.equal(logs.at(-1)[2], 'fixture-expired');
+  assert.equal(logs.at(-1)[3], 'SESSION_ENDED');
   context.mock.timers.tick(14999);
   await setImmediate();
   assert.equal(requests.mock.callCount(), 1);
@@ -602,23 +605,23 @@ for (let reply of [{ error: 'TEMPORARY' }, { error: '' }]) {
     let { manager, uuid, connection } = setup(
       context,
       [{ name: 'Google', type: 'google', issueToken: 'https://accounts.example/token', cookie: 'fixture' }],
-      { log: { debug: (...args) => logs.push(args) } },
+      { log: { debug: (...args) => logs.push(args), error: (...args) => logs.push(args) } },
     );
     let requests = context.mock.method(network, 'request', async () => response(reply));
     await manager.connect(uuid);
     assert.equal(connection.authorised, false);
     assert.equal(connection.allowRetry, true);
     assert.equal(requests.mock.callCount(), 1);
-    assert.equal(logs[0][4], reply.error === '' ? '' : ' (TEMPORARY)');
+    assert.equal(logs[0][3], 'AUTH_REQUEST_FAILED');
   });
 }
 
 for (let [label, replies, diagnostic] of [
-  ['JWT', [{ access_token: 'fixture-oauth', token_type: 'Bearer', expires_in: 3600 }, {}], 'JWT response object'],
+  ['JWT', [{ access_token: 'fixture-oauth', token_type: 'Bearer', expires_in: 3600 }, {}], 'MISSING_JWT'],
   [
     'session',
     [{ access_token: 'fixture-oauth', token_type: 'Bearer', expires_in: 3600 }, { jwt: 'fixture-jwt' }, {}],
-    'Nest session response object',
+    'INVALID_SESSION',
   ],
 ]) {
   test('Google missing ' + label + ' diagnostic retains failure and retry state', async (context) => {
@@ -626,14 +629,147 @@ for (let [label, replies, diagnostic] of [
     let { manager, uuid, connection } = setup(
       context,
       [{ name: 'Google', type: 'google', issueToken: 'https://accounts.example/token', cookie: 'fixture' }],
-      { log: { debug: (...args) => logs.push(args) } },
+      { log: { debug: (...args) => logs.push(args), error: (...args) => logs.push(args) } },
     );
     context.mock.method(network, 'request', async () => response(replies.shift()));
     await manager.connect(uuid);
     assert.equal(connection.authorised, false);
     assert.equal(connection.allowRetry, true);
-    assert.deepEqual(logs[0], [diagnostic, {}]);
-    assert.equal(logs[1][4], label === 'JWT' ? 'Missing jwt in JWT response' : 'Nest session response is missing required account or transport data');
+    assert.equal(logs[0][3], diagnostic);
+    assert.equal(logs.length, 1);
   });
 }
 
+const legacyGoogle = { name: 'Home', type: 'google', authMethod: 'refreshToken', refreshToken: 'fixture-private' };
+const accepted = () => [{ access_token: 'oauth', expires_in: 3600 }, { jwt: 'jwt' }, session];
+
+test('Google refresh invalidates stale data, retries ambiguous rejection and restores observation without a restart', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const config = { accounts: [legacyGoogle], options: { useGoogleAPI: true } };
+  const host = createRefreshHost(Connections, config, path, setTimeout, clearTimeout);
+  const invalid = [];
+  host.dashboard = { invalidate: (id) => invalid.push(id) };
+  const manager = host.init();
+  t.after(() => manager.shutdown());
+  const [id, connection] = manager.entries().next().value;
+  const replies = [...accepted(), { access_token: 'oauth' }, new Error('private URL'), ...accepted()];
+  t.mock.method(network, 'request', async () => {
+    const next = replies.shift();
+    if (next instanceof Error) {
+      throw Object.assign(next, { code: 403, body: '<html>failed</html>' });
+    }
+    return response(next);
+  });
+  const update = { traitStates: [{ traitId: { resourceId: 'DEVICE_TEST', traitLabel: 'target_temperature_settings' },
+    stateTypes: ['CONFIRMED'], patch: { values: { target: 22 } } }] };
+  manager.start(id);
+  await setImmediate();
+  const old = connection.grpcTransport;
+  await old.receive(update);
+  assert.equal(manager.reconnect(id), false);
+  invalid.length = 0;
+  t.mock.timers.tick(3300000);
+  await setImmediate();
+  assert.equal(connection.authorised, false);
+  assert.equal(connection.climateObserving, false);
+  assert.equal(old.released, true);
+  assert.deepEqual(invalid, [id]);
+  assert.equal(connection.authFailure.stage, 'Google to Nest exchange');
+  assert.equal(connection.authFailure.code, 'HTTP 403');
+  assert.ok(connection.retryAt > Date.now());
+  await old.receive(update);
+  assert.equal(connection.climateObserving, false);
+  t.mock.timers.tick(15000);
+  await setImmediate();
+  assert.equal(connection.authorised, true);
+  assert.equal(connection.climateObserving, false);
+  assert.equal(connection.authFailure, null);
+  assert.equal(connection.retryAt, null);
+  await connection.grpcTransport.receive(update);
+  assert.equal(connection.climateObserving, true);
+  assert.equal(host.nestStarts, 2);
+  assert.deepEqual(host.readings, [22, 22]);
+});
+
+test('explicit OAuth rejection stops retries, protects secrets and allows one manual reconnect per account', async (t) => {
+  const logs = [];
+  const log = Object.fromEntries(['debug', 'info', 'error', 'success'].map((level) => [level, (...args) => logs.push(args)]));
+  const { manager, uuid, connection } = setup(t, [legacyGoogle, account], { log });
+  const replies = accepted();
+  let rejected = true;
+  const requests = t.mock.method(network, 'request', async () => {
+    if (rejected) {
+      throw Object.assign(new Error('fixture-private'), { status: 400, body: '{"error":"invalid_grant","detail":"fixture-private"}' });
+    }
+    return response(replies.shift());
+  });
+  manager.start(uuid);
+  await setImmediate();
+  assert.equal(connection.allowRetry, false);
+  assert.equal(connection.authFailure.requiresAction, true);
+  assert.equal(connection.authFailure.code, 'invalid_grant');
+  assert.equal(connection.retryAt, null);
+  assert.match(JSON.stringify(logs), /invalid_grant/);
+  assert.doesNotMatch(JSON.stringify([logs, connection.authFailure]), /fixture-private/);
+  t.mock.timers.tick(3600000);
+  assert.equal(requests.mock.callCount(), 1);
+  assert.equal(manager.reconnect('unknown'), false);
+  rejected = false;
+  assert.equal(manager.reconnect(uuid), true);
+  assert.equal(manager.reconnect(uuid), false);
+  await setImmediate();
+  assert.equal(connection.authorised, true);
+  assert.equal(manager.reconnect(uuid), false);
+  assert.equal(requests.mock.callCount(), 4);
+  assert.equal([...manager.entries()][1][1].authorised, false);
+  assert.match(JSON.stringify(logs), /authorization restored/);
+});
+
+test('repeated HTTP rejections slow down and manual recovery replaces the retry timer', async (t) => {
+  const { manager, uuid, connection } = setup(t, [legacyGoogle]);
+  const requests = t.mock.method(network, 'request', async () => {
+    throw { code: 400 };
+  });
+  manager.start(uuid);
+  for (const delay of [15000, 30000, 60000, 300000, 900000]) {
+    await setImmediate();
+    const before = requests.mock.callCount();
+    t.mock.timers.tick(delay - 1);
+    assert.equal(requests.mock.callCount(), before);
+    t.mock.timers.tick(1);
+    assert.equal(requests.mock.callCount(), before + 1);
+  }
+  await setImmediate();
+  assert.equal(manager.reconnect(uuid), true);
+  await setImmediate();
+  const count = requests.mock.callCount();
+  t.mock.timers.tick(900000);
+  await setImmediate();
+  assert.equal(requests.mock.callCount(), count + 1);
+  assert.equal(connection.authorised, false);
+});
+
+test('a temporary refresh failure keeps the valid session and never logs raw HTTP diagnostics', async (t) => {
+  const logs = [];
+  const { manager, uuid, connection } = setup(t, [legacyGoogle], { log: { error: (...args) => logs.push(args) } });
+  const replies = accepted();
+  const requests = t.mock.method(network, 'request', async () => response(replies.shift()));
+  manager.start(uuid);
+  await setImmediate();
+  connection.climateObserving = true;
+  for (const [failure, code] of [
+    [{ status: 503, body: '{"error":"private"}' }, 'HTTP 503'],
+    [{ cause: { code: 'ENOTFOUND' } }, 'ENOTFOUND'],
+    [{ name: 'TimeoutError' }, 'TIMEOUT'],
+    [{ code: 'private' }, 'AUTH_REQUEST_FAILED'],
+  ]) {
+    requests.mock.mockImplementation(async () => {
+      throw failure;
+    });
+    await manager.connect(uuid);
+    assert.equal(connection.climateObserving, true);
+    assert.equal(connection.authorised, true);
+    assert.equal(connection.authFailure.code, code);
+  }
+  assert.doesNotMatch(JSON.stringify(logs), /private/);
+});

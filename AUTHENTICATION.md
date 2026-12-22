@@ -30,6 +30,10 @@ Device availability depends on the account and backend; the climate features use
 
 ## Connection checks
 
-After saving, restart the bridge and open **Diagnostics**. Account authorization and the device update connection are shown separately.
+After saving changed credentials, restart the plugin’s bridge. Open **Settings → Account connections** in the climate dashboard. **Authorized** confirms the sign-in. **Receiving updates** indicates that the account has an active device stream.
+
+Select **Reconnect** to retry the saved credentials for a disconnected account. Temporary failures retry automatically after 15 seconds, 30 seconds and one minute. Repeated HTTP client errors increase the wait to five minutes and then 15 minutes. The dashboard displays the next attempt. A Google HTTP 400, 401 or 403 response alone is eligible for recovery. An explicit rejection such as `invalid_grant`, `invalid_client` or `USER_LOGGED_OUT`, a malformed URL or a rejected legacy Nest access token requires attention. Check the saved sign-in method and account details if the error persists.
+
+Look in the Homebridge log for the failed step and error code. The plugin records the first failure, changes in the error and successful recovery. Repeated identical failures appear at debug level.
 
 Treat cookies, access tokens and refresh tokens as passwords. Do not include them in issues, screenshots or shared configuration. No Google SDM/Device Access project is needed.

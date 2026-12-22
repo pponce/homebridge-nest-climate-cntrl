@@ -20,6 +20,15 @@ The standalone dashboard provides a visual interface for daily use and supported
 
 The same climate application is available in **Homebridge → Plugins → Nest Climate Cntrl → Settings**. Open **Menu → Accounts & web access** there for Google/Nest credentials and web login, certificate and network settings. Named rules and live controls are available in both interfaces.
 
+### Recover an account connection
+
+In Homebridge or the standalone dashboard, select **Reconnect** in the warning or under **Settings → Account connections**. The plugin tries the saved credentials for that account. The other accounts keep running. A new sign-in can take a moment. Look for **Authorized**, **Receiving updates** and a fresh thermostat reading.
+
+The account warning shows when the plugin will try again. If automatic retries have stopped, check the error code and review [account setup](AUTHENTICATION.md). If a refresh fails while the current session still works, live device updates can continue during retries.
+
+**Dashboard refreshed** shows when the page read the bridge. The thermostat card shows the last known readings when the connection is unavailable. It also warns when the temperature has gone at least 15 minutes without an update. A quiet thermostat can report unchanged temperatures infrequently. This time warning alone does not suspend control. Climate rules wait for authorization, the update stream and fresh device information after a disconnection.
+
+
 The runtime starts only with a usable, non-excluded Nest or Google account. Without one, no climate listeners, automation or discovery run. Homebridge Settings opens **Accounts & web access** when no usable account is saved. Add an account, use **Homebridge’s Save button at the bottom of the window**, and follow its restart prompt. Once an account is saved, future visits open **Overview**, including when the bridge is temporarily unavailable. Once configured, the Homebridge interface works with standalone web access disabled. Standalone web access defaults off; creating web login credentials does not enable it.
 
 Both interfaces use visual controls rather than requiring hand-edited JSON. The standalone dashboard adapts to desktop and phone screens and can be [added to an iPhone or iPad Home Screen](#add-to-your-phone).

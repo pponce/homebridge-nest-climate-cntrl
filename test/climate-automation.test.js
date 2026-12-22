@@ -3829,3 +3829,31 @@ test('a repeated action timestamp cannot turn a sensor recovery into a new prefe
     assert.equal(f.commands.length, 1);
   }
 });
+
+test('a temperature rule explains an account outage and waits for fresh feedback before resuming', async (t) => {
+  const f = await fixture(t, { temperature: [{ ...temperatureRule, enabled: false }] });
+  const account = f.accounts[0];
+  Object.assign(account, { authorised: false, observing: false, authFailure: { requiresAction: true } });
+  f.dashboard.invalidate('A');
+  f.rules({ temperature: [temperatureRule] });
+  await f.engine.evaluate();
+  assert.match(f.rule('rooms').reason, /authorization failed.*Reconnect/);
+  assert.equal(f.rule('rooms').evaluatedAt, f.now());
+  account.authFailure.requiresAction = false;
+  await f.engine.tick();
+  assert.match(f.rule('rooms').reason, /Waiting for Nest account authorization/);
+  account.authorised = true;
+  await f.engine.tick();
+  assert.match(f.rule('rooms').reason, /receive device updates/);
+  account.observing = true;
+  await f.engine.tick();
+  assert.match(f.rule('rooms').reason, /fresh thermostat/);
+  f.dashboard.update('T', 'Thermostat', { hvac_state: 'off', online: false }, 'A');
+  await f.engine.tick();
+  assert.match(f.rule('rooms').reason, /online/);
+  assert.equal(f.commands.length, 0);
+  f.dashboard.update('T', 'Thermostat', { online: true }, 'A');
+  f.dashboard.update('S', 'TemperatureSensor', { current_temperature: 20 }, 'A');
+  await f.engine.tick();
+  assert.equal(f.commands.length, 1);
+});

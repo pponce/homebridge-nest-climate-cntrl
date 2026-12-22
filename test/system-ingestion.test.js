@@ -206,3 +206,15 @@ test('retired Observe callbacks cannot overwrite newer data or remove a replacem
   assert.deepEqual(flow.removed, []);
   replacement.resolve({ status: 0 });
 });
+
+test('a delayed Nest subscription error cannot invalidate a replacement session', async (context) => {
+  const subscription = Promise.withResolvers();
+  const flow = await platformHarness(context, { subscribe: () => subscription.promise });
+  flow.connection.subscribeGeneration = 1;
+  flow.connection.token = 'new-session';
+  subscription.reject(Object.assign(new Error('Retired request'), { status: 401 }));
+  await setImmediate();
+  assert.equal(flow.connection.authorised, true);
+  assert.equal(flow.connection.subscribeTimer, undefined);
+  assert.equal(flow.logs.some((entry) => entry[0] === 'unauthorised'), false);
+});

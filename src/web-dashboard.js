@@ -493,6 +493,17 @@ export class WebDashboard {
     if (mutation && ['prepared', 'requested'].includes(this.childRestart.phase)) {
       throw new DashboardConfigError('A child-bridge restart is pending. Wait for it to reconnect.', 409);
     }
+    if (request.method === 'POST' && route === '/api/accounts/reconnect') {
+      const payload = await this.body(request);
+      if (typeof payload?.id !== 'string' || !payload.id || Object.keys(payload).length !== 1) {
+        throw new DashboardConfigError('Select an account to reconnect.', 400);
+      }
+      if (this.stopping || !this.dashboard.reconnect?.(payload.id)) {
+        throw new DashboardConfigError('Reconnect is unavailable. Refresh the account status and try again.', 409);
+      }
+      this.send(response, 202, { accepted: true });
+      return;
+    }
     if (request.method === 'POST' && route === '/api/bridge/restart') {
       const restart = await this.childRestart.prepare(await this.body(request));
       response.once('finish', () => {
