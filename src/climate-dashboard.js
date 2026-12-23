@@ -411,7 +411,7 @@ export class ClimateDashboard {
         this.temperatureRetries.delete(id);
       }
     }
-    for (const [id, device] of waiting) {
+    for (const device of waiting.values()) {
       const status = this.temperatureRefreshStatus(device, accounts, now);
       if (status.canRefresh && now >= (status.retryAt ?? 0)) {
         this.retryTemperature(device, now);

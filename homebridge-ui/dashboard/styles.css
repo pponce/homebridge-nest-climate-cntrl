@@ -569,13 +569,13 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
   .header-actions .status-pill { font-size: 0; padding: 8px; gap: 0; }
   .header-actions .status-pill::before { width: 6px; height: 6px; }
   .thermostat-grid, .automation-grid { grid-template-columns: 1fr; }
-  .thermostat-main { padding: 22px; }
-  .thermostat-controls { padding: 15px 22px; }
+  .thermostat-main { padding: 16px 18px; }
+  .thermostat-controls { padding: 12px 18px; }
   .card-top { flex-wrap: nowrap; }
   .card-title h3 { font-size: 15px; }
   .card-title small { font-size: 10px; }
   .current-temperature { font-size: 58px; }
-  .temperature-row { margin-block: 24px 20px; }
+  .temperature-row { margin-block: 12px; gap: 8px; }
   .source-control { flex-wrap: nowrap; }
   .source-control .button { width: auto; flex-shrink: 0; }
   .source-control select { max-width: 220px; }
@@ -713,6 +713,10 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 .thermostat-main > .temperature-row { grid-row: 3; min-width: 0; }
 .thermostat-main > .device-facts { grid-row: 4; }
 .thermostat-card > .thermostat-controls { align-self: start; }
+@media (max-width: 440px) {
+  /* Stacked cards have no neighboring tracks to align. Let each notice take only the space it needs. */
+  .thermostat-card, .thermostat-main { grid-row: auto; display: block; }
+}
 
 
 .schedule-controls { margin-top: 14px; }
