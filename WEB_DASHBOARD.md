@@ -26,7 +26,15 @@ In Homebridge or the standalone dashboard, select **Reconnect** in the warning o
 
 The account warning shows when the plugin will try again. If automatic retries have stopped, check the error code and review [account setup](AUTHENTICATION.md). If a refresh fails while the current session still works, live device updates can continue during retries.
 
-**Dashboard refreshed** shows when the page read the bridge. The thermostat card shows the last known readings when the connection is unavailable. It also warns when the temperature has gone at least 15 minutes without an update. A quiet thermostat can report unchanged temperatures infrequently. This time warning alone does not suspend control. Climate rules wait for authorization, the update stream and fresh device information after a disconnection.
+### Temperature updates and recovery
+
+**Temperature received** shows how long ago the bridge received a temperature report from Nest. **Device update** can also include changes such as humidity or equipment activity. **Dashboard refreshed** shows when the page read the bridge. A quiet thermostat can report the same temperature for an extended period.
+
+Every 30 seconds the bridge checks for online thermostats and Nest temperature sensors used by enabled rules that have gone 15 minutes without a temperature report. It requests fresh data once per affected Google account. This works with the dashboard closed and leaves thermostat settings unchanged. Devices on the account can briefly show that they are waiting for updates.
+
+**Refreshing temperature…** means the bridge is waiting for Nest. If a report does not arrive, the card shows the next automatic check. The bridge retries after 1, 2 and 4 minutes, then every 5 minutes. Select **Refresh now** to request a check between retries. A new temperature report counts even if the value stays the same. If the account needs authorization, use **Reconnect**.
+
+At 15 minutes, a temperature rule holds the current Nest target if its thermostat or any selected Nest temperature source lacks a recent report. The thermostat’s own temperature is needed to calculate the adjustment even when it is outside the room average. Heating-response learning excludes these intervals. Once readings return, eligible rules resume automatically with their usual adjustment limits and timing. Offline and missing sensors still use the rule’s sensor recovery settings.
 
 
 The runtime starts only with a usable, non-excluded Nest or Google account. Without one, no climate listeners, automation or discovery run. Homebridge Settings opens **Accounts & web access** when no usable account is saved. Add an account, use **Homebridge’s Save button at the bottom of the window**, and follow its restart prompt. Once an account is saved, future visits open **Overview**, including when the bridge is temporarily unavailable. Once configured, the Homebridge interface works with standalone web access disabled. Standalone web access defaults off; creating web login credentials does not enable it.

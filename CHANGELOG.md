@@ -1,4 +1,15 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.24
+
+**Automatic Nest temperature refresh and clearer thermostat cards**
+
+- After 15 minutes without a temperature report, the bridge requests fresh data even when the dashboard is closed. Devices sharing a Google account share a refresh. Unconfirmed requests retry after 1, 2, 4 and then 5 minutes until a report arrives.
+- Choose **Refresh now** on a waiting thermostat card to check again between automatic retries. A new report clears the warning even when the temperature stays the same.
+- Temperature rules hold the current Nest target when the thermostat’s own reading or a selected Nest reading reaches 15 minutes old. Automatic adjustments resume with fresh readings when the rule is eligible. Heating-response learning excludes stale readings.
+- Thermostat cards show temperature report age separately from device activity. The status message has a dedicated row so the temperature caption, humidity and timestamps stay readable on phones and desktops.
+
+Existing installations update without configuration changes. See [temperature updates and recovery](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/v0.6.24/WEB_DASHBOARD.md#temperature-updates-and-recovery).
+
 ## v0.6.23
 
 **Recover Nest account connections and see when readings were last confirmed.**

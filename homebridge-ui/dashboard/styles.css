@@ -153,7 +153,7 @@ svg { display: block; }
 .fan-resume-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .fan-resume-actions button { min-height: 44px; }
 .fan-resume-actions small { flex-basis: 100%; }
-.device-facts { display: flex; gap: 16px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+.device-facts { display: flex; gap: 6px 16px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
 .device-facts > span { display: inline-flex; align-items: center; gap: 5px; }
 .device-facts .icon { width: 13px; height: 13px; }
 .thermostat-controls { border-top: 1px solid var(--line); background: var(--surface-soft); padding: 16px 25px 19px; }
@@ -702,9 +702,16 @@ caption { text-align: left; color: var(--muted); padding-bottom: 10px; font-size
 .fan-mapping-row input { width: 100%; min-width: 0; box-sizing: border-box; }
 .fan-mapping > button { margin-top: 12px; }
 
-/* Share header, reading and facts tracks across adjacent thermostat cards. */
-.thermostat-card { display: grid; grid-template-rows: subgrid; grid-row: span 4; row-gap: 0; }
-.thermostat-main { display: grid; grid-template-rows: subgrid; grid-row: span 3; row-gap: 0; }
+/* Keep the optional notice in its own track even when only one card has a warning. */
+.thermostat-card { display: grid; grid-template-rows: subgrid; grid-row: span 5; row-gap: 0; }
+.thermostat-main { display: grid; grid-template-rows: subgrid; grid-row: span 4; row-gap: 0; min-width: 0; }
+.thermostat-main > .card-top { grid-row: 1; }
+.thermostat-main > .reading-warning { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.thermostat-main > .reading-warning > div { flex: 1 1 175px; overflow-wrap: anywhere; }
+.thermostat-main > .reading-warning small { display: block; margin-top: 3px; font-size: 11px; }
+.thermostat-main > .reading-warning.refreshing { color: var(--muted); background: var(--surface-soft); }
+.thermostat-main > .temperature-row { grid-row: 3; min-width: 0; }
+.thermostat-main > .device-facts { grid-row: 4; }
 .thermostat-card > .thermostat-controls { align-self: start; }
 
 

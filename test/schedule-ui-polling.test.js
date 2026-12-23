@@ -20,12 +20,14 @@ for (const scenario of [
   { name: 'restarting', pending: { at: Date.now() }, restarting: true, reads: 0 },
   { name: 'existing Eco command', eco: true, reads: 1 },
   { name: 'existing target command', target: true, reads: 1 },
+  { name: 'temperature refresh', refresh: true, reads: 1 },
+  { name: 'temperature retry backoff', refresh: false, reads: 0 },
 ]) {
   test('fast status polling handles ' + scenario.name, async () => {
     let reads = 0;
     let renders = 0;
     const state = { session: { authenticated: !scenario.signedOut }, restarting: scenario.restarting,
-      status: { devices: [{ scheduleControls: { pending: scenario.pending } }] } };
+      status: { devices: [{ scheduleControls: { pending: scenario.pending }, temperatureRefresh: { pending: scenario.refresh } }] } };
     const poll = makePoller(state, { hidden: scenario.hidden }, () => ({ hidden: scenario.appHidden }),
       new Map(scenario.eco ? [['test', { phase: 'pending' }]] : []),
       new Map(scenario.target ? [['test', { phase: 'pending' }]] : []),

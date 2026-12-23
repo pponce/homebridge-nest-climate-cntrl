@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { ClimateAccess } from '../homebridge-ui/climate-access.js';
 import { HeatingResponse } from './heating-response.js';
 import { DashboardConfigError } from './web-dashboard-config.js';
-import { sensorSources, presenceSources } from '../homebridge-ui/public/sensor-preview.js';
+import { expiredTemperature, sensorSources, presenceSources } from '../homebridge-ui/public/sensor-preview.js';
 import {
   scheduleTimeZone, selectedNestSensor, temperatureTargetMode, desiredRoomTarget, roomTargetSource,
 } from '../homebridge-ui/public/climate-utils.js';
@@ -119,7 +119,6 @@ export class ClimateAutomation {
     this.fanObservations = new Map();
     this.fanWinners = new Map();
     this.feedbackRefreshes = new Map();
-    this.feedbackRecoveryUntil = new Map();
     this.queue = Promise.resolve();
     this.saving = Promise.resolve();
     this.external = { sources: [], bridges: [] };
@@ -430,11 +429,8 @@ export class ClimateAutomation {
       pending.feedbackNextRefreshAt = this.now() + Math.min(MAX_FEEDBACK_REFRESH_DELAY, MINUTE * 2 ** (attempts - 1));
       // Thermostats on one account share an Observe stream. Do not reconnect it repeatedly in a single tick.
       this.feedbackRefreshes.set(account, this.now() + FEEDBACK_REFRESH_DELAY);
-      const refreshed = this.dashboard.refreshFeedback(state.rule.thermostatId);
+      const refreshed = this.dashboard.refreshFeedback(state.rule.thermostatId, this.now());
       pending.feedbackRefreshed = refreshed || pending.feedbackRefreshed === true;
-      if (refreshed) {
-        this.feedbackRecoveryUntil.set(account, this.now() + ACK_TIMEOUT);
-      }
       this.refreshSnapshot();
     }
     const recovering = elapsed >= ACK_TIMEOUT;
@@ -854,7 +850,7 @@ export class ClimateAutomation {
       rules.map((rule) => {
         const device = this.device(rule.thermostatId);
         const data = device?.data ?? {};
-        const room = this.temperatureInputs(rule);
+        const room = expiredTemperature(device, this.now()) ? null : this.temperatureInputs(rule);
         return [
           rule.id,
           {
@@ -1064,6 +1060,7 @@ export class ClimateAutomation {
     const device = live.devices.find((entry) => entry.serial === serial);
     const account = live.accounts.find((entry) => entry.id === device?.account);
     if (!device || !account?.authorised || !account.observing || device.needsUpdate || device.data.online !== true ||
+        expiredTemperature(device, this.now()) ||
         device.data.hvac_mode !== 'heat' || device.data.eco_mode !== false || device.data.temperature_lock === true ||
         device.data.can_heat === false ||
         !nativeSensorAllowsHeating(device.data) || !this.sensorSetup.permits(state.rule)) {
@@ -1285,9 +1282,8 @@ export class ClimateAutomation {
       return false;
     }
     this.feedbackRefreshes.set(account, this.now() + FEEDBACK_REFRESH_DELAY);
-    const refreshed = this.dashboard.refreshFeedback(state.rule.thermostatId);
+    const refreshed = this.dashboard.refreshFeedback(state.rule.thermostatId, this.now());
     if (refreshed) {
-      this.feedbackRecoveryUntil.set(account, this.now() + ACK_TIMEOUT);
       this.refreshSnapshot();
     }
     return true;
@@ -1472,6 +1468,18 @@ export class ClimateAutomation {
     state.reason = 'Nest Eco is active. Temperature control will resume automatically after Eco ends and current readings are available.';
   }
 
+  // Compensation needs the physical thermostat even when it isn't in the room average.
+  expiredInput(rule, devices) {
+    const now = this.now();
+    for (const device of devices) {
+      if (device.data.online === true && (device.serial === rule.thermostatId || rule.sourceIds.includes('nest:' + device.id)) &&
+          expiredTemperature(device, now)) {
+        return device;
+      }
+    }
+    return null;
+  }
+
   async temperature(state) {
     // Reporting only: distinguish an applied rule's interval/feedback wait from a rule that cannot run.
     state.temperatureControl = 'waiting';
@@ -1627,9 +1635,18 @@ export class ClimateAutomation {
       this.waitHeatingFeedback(state, lease, 'command');
       return;
     }
+    const expired = this.expiredInput(rule, this.live.devices);
+    if (expired) {
+      state.phase = 'waiting';
+      state.reason = 'Waiting for a fresh temperature from ' + (expired.data.description || 'Nest') +
+        '. Holding the current Nest target. Adjustments resume automatically.';
+      state.proposedTarget = null;
+      return;
+    }
     // A refreshed account delivers thermostat and room-sensor traits separately.
     // Keep the accepted target while those inputs return, without masking a conflicting target.
-    if (state.roomTemperature === null && (this.now() < (this.feedbackRecoveryUntil.get(device.account) ?? 0) ||
+    const request = this.dashboard.feedbackRequests.get(device.account);
+    if (state.roomTemperature === null && (request?.started && this.now() - request.at < ACK_TIMEOUT ||
         lease?.feedbackRefreshed && this.now() - (lease.confirmedAt ?? lease.sentAt) < ACK_TIMEOUT)) {
       state.phase = 'waiting';
       state.reason = 'Waiting for selected temperature readings after refreshing Nest feedback.';
@@ -1706,7 +1723,9 @@ export class ClimateAutomation {
     this.leases.set(key, lease);
     const epoch = state.targetEpoch;
     await this.persist();
-    if (!this.windowPermits(state) || state.manualTarget || state.targetEpoch !== epoch) {
+    const permitted = () => this.windowPermits(state) && !this.expiredInput(rule, this.dashboard.devices.values()) &&
+      !this.expiredInput(rule, this.live.devices);
+    if (!permitted() || state.manualTarget || state.targetEpoch !== epoch) {
       if (!state.paused && !state.manualTarget && state.targetEpoch === epoch) {
         this.undoPreparedCommand(key, lease, previousLease, state, previousWrite);
       }
@@ -1716,11 +1735,11 @@ export class ClimateAutomation {
       rememberCommand(state, proposed, lease.sentAt);
       await this.dashboard.setAutomationTarget(rule.thermostatId, proposed, lease.before, () => {
         const current = this.schedule(this.dashboard.devices.get(rule.thermostatId), rule.thermostatId);
-        return this.windowPermits(state) && !state.manualTarget && state.targetEpoch === epoch &&
+        return permitted() && !state.manualTarget && state.targetEpoch === epoch &&
           current.position === scheduleKey && current.signature === scheduleSignature && this.sensorSetup.permits(rule);
       });
     } catch (error) {
-      if (error.code === 'CLIMATE_CONFLICT' && !this.windowPermits(state) && !state.paused &&
+      if (error.code === 'CLIMATE_CONFLICT' && !permitted() && !state.paused &&
           !state.manualTarget && state.targetEpoch === epoch) {
         this.undoPreparedCommand(key, lease, previousLease, state, previousWrite);
         return;

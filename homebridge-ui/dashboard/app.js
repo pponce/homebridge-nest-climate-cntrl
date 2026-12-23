@@ -5,7 +5,7 @@ import { windowDays, windowError, windowSummary, ruleWindow, ruleTimeZone, rules
 import { scheduleOverview, displayTemperature, celsiusTemperature, scheduleTimeZone, selectedNestSensor, temperatureControlView, temperatureTargetMode, temperatureTargetLabel } from '/shared/climate-utils.js';
 import { mountTimeZonePicker, timeZoneChoices } from '/shared/time-zone-picker.js';
 import { mountConnectionPage } from '/shared/connection-page.js';
-import { sensorSources, previewGroup, presenceSources } from '/shared/sensor-preview.js';
+import { expiredTemperature, sensorSources, previewGroup, presenceSources, TEMPERATURE_MAX_AGE } from '/shared/sensor-preview.js';
 import { normalizeFanRule, fanSpeedError, fanRulePlan, fanSpeedLimits, supportedSpeed, fanMappingsError, mappedSpeed, fanCurveStages } from '/shared/fan-speed.js';
 import { fanManualHoldError } from '/shared/fan-speed.js';
 import { fanCurveView, drawFanCurve } from '/shared/fan-curve.js';
@@ -490,7 +490,8 @@ async function refreshPendingEco() {
     return pending && !pending.failure && Date.now() - pending.at <= 60000;
   });
   if (document.hidden || !state.session?.authenticated || $('app').hidden || state.restarting ||
-    (!schedulePending && ![...ecoCommands.values(), ...targetCommands.values()].some((command) => command.phase === 'pending'))) return;
+    (!schedulePending && !state.status?.devices?.some((device) => device.temperatureRefresh?.pending) &&
+      ![...ecoCommands.values(), ...targetCommands.values()].some((command) => command.phase === 'pending'))) return;
   await readStatus(); renderLive();
 }
 setInterval(refreshPendingEco, 2000);
@@ -541,7 +542,44 @@ function dated(timestamp) {
   return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : 'No update received';
 }
 function oldReading(timestamp) {
-  return Number.isFinite(timestamp) && (state.status.generatedAt || Date.now()) - timestamp >= 15 * 60000;
+  return Number.isFinite(timestamp) && (state.status.generatedAt || Date.now()) - timestamp >= TEMPERATURE_MAX_AGE;
+}
+const refreshingTemperatures = new Set();
+async function refreshTemperature(device) {
+  const session = state.session;
+  if (!state.live || state.restarting || refreshingTemperatures.has(device.account)) return;
+  refreshingTemperatures.add(device.account);
+  renderThermostats();
+  try {
+    const result = await api('/command', { method: 'POST', body: { serial: device.serial, action: 'refreshTemperature' } });
+    if (session === state.session && !result.accepted) toast(result.message);
+  } catch (error) {
+    if (session === state.session) toast(error.message);
+  } finally {
+    refreshingTemperatures.delete(device.account);
+    if (session === state.session) await refreshOverview();
+  }
+}
+function readingNotice(device, available) {
+  const status = device.temperatureRefresh;
+  const pending = state.live && status && (refreshingTemperatures.has(device.account) || status.pending);
+  if (available && !pending && !expiredTemperature(device, state.status.generatedAt)) return null;
+  const box = el('div', undefined, 'reading-warning' + (pending ? ' refreshing' : ''));
+  const waiting = available || (state.live && status?.retryAt);
+  const message = el('div', pending ? 'Refreshing temperature…' :
+    waiting ? 'Waiting for a new temperature from Nest' : 'Last known readings');
+  message.setAttribute('role', 'status');
+  if (state.live && !pending && Number.isFinite(status?.retryAt)) {
+    message.append(el('small', 'Next automatic check at ' + when(status.retryAt)));
+  }
+  box.append(message);
+  if (state.live && !pending && status?.canRefresh) {
+    const refresh = button('Refresh now', () => refreshTemperature(device));
+    refresh.disabled = state.restarting;
+    refresh.setAttribute('aria-label', 'Refresh now for ' + (device.data.description || 'thermostat'));
+    box.append(refresh);
+  }
+  return box;
 }
 function receiving(account) {
   return state.live && account?.authorised && account.observing;
@@ -804,13 +842,20 @@ function renderThermostats() {
     }
     const facts = el('div', undefined, 'device-facts');
     if (Number.isFinite(data.current_humidity)) { const fact = el('span'); fact.append(icon('droplet'), document.createTextNode(Math.round(data.current_humidity) + '% humidity')); facts.append(fact); }
-    const updated = el('span'); updated.append(icon('clock'), document.createTextNode(when(device.lastUpdate))); facts.append(updated);
-    main.append(top);
-    const temperatureAt = device.feedback?.temperatureReceivedAt ?? device.lastUpdate;
-    if (!available || oldReading(temperatureAt)) {
-      main.append(el('p', (!available ? 'Last known readings' : 'Temperature may be out of date') +
-        ' · ' + dated(temperatureAt), 'reading-warning'));
+    const temperatureAt = device.feedback?.temperatureReceivedAt;
+    if (Number.isFinite(temperatureAt)) {
+      const minutes = Math.max(0, Math.floor(((state.status.generatedAt ?? Date.now()) - temperatureAt) / 60000));
+      const age = minutes === 0 ? 'just now' : minutes < 60 ? minutes + ' min ago' : duration(minutes * 60) + ' ago';
+      const received = el('span', 'Temperature received ' + age);
+      received.title = dated(temperatureAt);
+      facts.append(received);
     }
+    const updated = el('span'); updated.append(icon('clock'), document.createTextNode('Device update · ' + when(device.lastUpdate)));
+    updated.title = dated(device.lastUpdate);
+    facts.append(updated);
+    main.append(top);
+    const warning = readingNotice(device, available);
+    if (warning) main.append(warning);
     main.append(row, facts); card.append(main);
     const controls = el('div', undefined, 'thermostat-controls'); const actions = el('div', undefined, 'control-row');
     if (typeof data.eco_mode === 'boolean') {
@@ -1377,7 +1422,11 @@ function renderSources() {
   for (const source of filtered) {
     const card = el('article', undefined, 'panel source-card'); const top = el('div', undefined, 'card-top'); const mark = el('span', undefined, 'device-symbol'); mark.append(icon(source.kind === 'temperature' ? 'thermometer' : source.kind === 'fan' ? 'fan' : 'motion'));
     top.append(mark, pill(source.provider === 'nest' ? 'Nest' : 'Homebridge', 'neutral')); card.append(top, el('h3', source.name || 'Source'), el('span', (source.bridgeName || 'Unknown bridge') + ' · ' + (source.kind === 'occupancy' ? 'Occupancy' : source.kind), 'source-origin'), el('div', reading(source), 'source-reading' + (source.available ? '' : ' unavailable')));
-    card.append(el('span', source.available ? 'Read ' + when(source.lastReadAt) + (source.kind === 'fan' ? source.canSetSpeed ? ' · Speed control' : source.canControl ? ' · On/off capable' : ' · Read only' : '') : 'Check the source bridge and connection.', 'subtle'));
+    const nestReport = source.provider === 'nest' && Number.isFinite(source.measuredAt);
+    const read = nestReport ? 'Temperature received ' + dated(source.measuredAt) : 'Read ' + when(source.lastReadAt);
+    card.append(el('span', source.expired ? 'Waiting for Nest · ' + read : source.available ? read +
+      (source.kind === 'fan' ? source.canSetSpeed ? ' · Speed control' : source.canControl ? ' · On/off capable' : ' · Read only' : '') :
+      'Check the source bridge and connection.', 'subtle'));
     if (source.kind === 'fan' && state.config) card.append(fanMappingEditor(source));
     host.append(card);
   }
@@ -2455,8 +2504,10 @@ function renderRuleRuntime(rule) {
   if (current?.kind === 'temperature' && Number.isFinite(current.lastAction?.value)) host.append(el('p', 'Last requested Nest target: ' + formatTemp(current.lastAction.value)));
   if (Number.isFinite(current?.nestUpdatedAt)) {
     const device = thermostats().find((item) => item.serial === current.thermostatId);
-    const stale = !device || !usable(device) || oldReading(current.nestUpdatedAt);
+    const at = device?.feedback?.temperatureReceivedAt;
+    const stale = !device || !usable(device) || oldReading(current.nestUpdatedAt) || expiredTemperature(device, state.status.generatedAt);
     host.append(el('p', 'Last Nest device update: ' + dated(current.nestUpdatedAt) +
+      (Number.isFinite(at) ? ' · Temperature received ' + dated(at) : '') +
       (stale ? ' · Last known values may be out of date.' : ''), stale ? 'reading-warning' : ''));
   }
   renderHeatingFeedback(host, current);

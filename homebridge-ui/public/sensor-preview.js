@@ -1,4 +1,13 @@
 // Pure read-only planning model. Nothing in this module sends thermostat or fan commands.
+export const TEMPERATURE_MAX_AGE = 15 * 60000;
+
+// A cached snapshot or a humidity update cannot renew a Google temperature report.
+// Sources without Google observation metadata retain their own availability checks.
+export function expiredTemperature(device, now = Date.now()) {
+  const at = device?.feedback?.temperatureReceivedAt;
+  return Number.isFinite(at) && (now - at >= TEMPERATURE_MAX_AGE || at > now + 1000);
+}
+
 export function presenceSources(snapshot, external) {
   const remaining = (external?.sources ?? []).filter((source) =>
     source.kind === 'occupancy' && !String(source.serial ?? '').toUpperCase().startsWith('CLIMATE-PRESENCE-'));
@@ -26,6 +35,7 @@ export function sensorSources(snapshot, external) {
     .map((device) => {
       const account = snapshot.accounts?.find((entry) => entry.id === device.account);
       const temperature = device.type === 'Thermostat' ? device.data.physical_temperature : device.data.current_temperature;
+      const expired = expiredTemperature(device, snapshot.generatedAt);
       return {
         id: 'nest:' + device.id,
         provider: 'nest',
@@ -35,7 +45,9 @@ export function sensorSources(snapshot, external) {
         temperature,
         lastReadAt: snapshot.generatedAt ?? device.lastUpdate,
         measuredAt: device.feedback?.temperatureReceivedAt ?? null,
+        expired,
         available:
+          !expired &&
           account?.authorised === true &&
           account?.observing === true &&
           !device.needsUpdate &&

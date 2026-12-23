@@ -175,6 +175,7 @@ try {
   // on a narrow viewport and require new device information before dismissing the warnings.
   const recovery = await browser.newPage({ viewport: { width: 390, height: 844 } });
   let reconnects = 0;
+  let refreshes = 0;
   await recovery.route('**/api/status', (route) => {
     const data = snapshot();
     if (!reconnects) {
@@ -182,7 +183,8 @@ try {
         authFailure: { stage: 'Nest session', code: 'HTTP 403', at: Date.now() - 30000 } });
       data.devices[0].lastUpdate -= day;
     } else {
-      data.devices[1].feedback = { temperatureReceivedAt: Date.now() - 20 * 60000 };
+      data.devices[1].feedback = { temperatureReceivedAt: data.generatedAt - (refreshes ? 0 : 20 * 60000) };
+      if (!refreshes) data.devices[1].temperatureRefresh = { canRefresh: true, pending: false, retryAt: data.generatedAt + 60000 };
     }
     return route.fulfill({ json: data });
   });
@@ -193,17 +195,50 @@ try {
     reconnects++;
     return route.fulfill({ status: 202, json: { accepted: true } });
   });
+  await recovery.route('**/api/command', (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()['x-csrf-token'], csrf);
+    assert.deepEqual(route.request().postDataJSON(), { serial: 'T2', action: 'refreshTemperature' });
+    refreshes++;
+    return route.fulfill({ json: { accepted: true } });
+  });
+  const checkReadings = async () => {
+    for (const width of [390, 1440]) {
+      await recovery.setViewportSize({ width, height: 900 });
+      const bounds = await recovery.locator('#thermostats .thermostat-card').evaluateAll((cards) => cards.map((card) => {
+        const rect = (name) => card.querySelector(name)?.getBoundingClientRect();
+        return { caption: rect('.temperature-caption').bottom, facts: rect('.device-facts').top,
+          reading: rect('.temperature-row').top, notice: rect('.reading-warning')?.bottom };
+      }));
+      assert.equal(bounds.length, 2);
+      for (const card of bounds) {
+        assert.ok(card.facts > card.caption, 'Humidity and timestamps must stay below the temperature caption');
+        if (card.notice) assert.ok(card.reading >= card.notice, 'Reading clears the notice');
+      }
+      if (width === 1440) assert.ok(Math.abs(bounds[0].reading - bounds[1].reading) < 1, 'The readings align across cards');
+      assert.equal(await recovery.evaluate(() => document.body.scrollWidth <= window.innerWidth), true);
+    }
+    await recovery.setViewportSize({ width: 390, height: 844 });
+  };
   await recovery.goto(base);
   await recovery.locator('#account-alerts').getByText(/Next automatic attempt/).waitFor();
   assert.match(await recovery.locator('#account-alerts').innerText(), /HTTP 403/);
   assert.doesNotMatch(await recovery.locator('#account-list').textContent(), /Receiving updates/);
   assert.equal(await recovery.locator('#thermostats .reading-warning').count(), 2);
+  await checkReadings();
   assert.equal(await recovery.evaluate(() => document.body.scrollWidth <= window.innerWidth), true);
   await recovery.locator('#account-alerts button').click();
   await recovery.getByText('Connected', { exact: true }).waitFor();
   assert.equal(reconnects, 1);
   assert.equal(await recovery.locator('#account-alerts').isVisible(), false);
   assert.equal(await recovery.locator('#thermostats .reading-warning').count(), 1);
+  await checkReadings();
+  assert.match(await recovery.locator('#thermostats .device-facts').last().innerText(), /Temperature received 20 min ago/);
+  await recovery.getByRole('button', { name: 'Refresh now for Upstairs' }).click();
+  await recovery.locator('#thermostats .reading-warning').waitFor({ state: 'detached' });
+  assert.equal(refreshes, 1);
+  assert.match(await recovery.locator('#thermostats .device-facts').last().innerText(), /Temperature received just now/);
+  await checkReadings();
   await recovery.close();
   await checkSessionStartup(browser, base);
   await checkRuleExplanations(page, output, 'standalone');

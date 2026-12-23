@@ -91,6 +91,24 @@ test('runtime prunes old days and periodic sampling persists observed time', asy
   assert.equal(saved['T/2026-11-06'].observed, 15);
   assert.equal(saved['T/2026-11-07'].observed, 15);
 });
+test('the background timer refreshes temperature without a rule or an open browser', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: start });
+  const f = await fixture(t);
+  const calls = [];
+  f.dashboard.refresh = (id) => {
+    calls.push(id);
+    return true;
+  };
+  f.dashboard.update('T', 'Thermostat', { current_temperature: 21, physical_temperature: 21 }, 'A', {
+    ready: true, generation: 1, invalidFields: [], temperatureReceivedAt: start - 14 * 60000,
+  });
+  t.mock.timers.tick(30000);
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(30000);
+  assert.deepEqual(calls, ['DEVICE_T']);
+  assert.equal(f.requests.length, 0);
+});
+
 test('background schedule learning applies without an open dashboard', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: start });
   const f = await fixture(t);

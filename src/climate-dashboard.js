@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nativeSensorAllowsHeating } from './temperature-sensor-setup.js';
+import { expiredTemperature } from '../homebridge-ui/public/sensor-preview.js';
 
 const FIELDS = [
   'description',
@@ -46,6 +47,7 @@ const FIELDS = [
   'temperature_lock',
 ];
 const DAY = 86400000;
+const REFRESH_WINDOW = 30000;
 export class RuntimeLedger {
   constructor(days = {}) {
     this.days = days;
@@ -94,6 +96,8 @@ export class ClimateDashboard {
     this.accounts = accounts;
     this.command = command;
     this.refresh = refresh;
+    this.feedbackRequests = new Map();
+    this.temperatureRetries = new Map();
     this.reconnect = reconnect;
     this.log = log;
     this.devices = new Map();
@@ -147,6 +151,7 @@ export class ClimateDashboard {
     this.timer = setInterval(() => {
       this.sample();
       this.persist();
+      this.checkTemperatures();
       void this.schedules.applyLearned();
     }, 30000);
     this.timer.unref();
@@ -230,12 +235,16 @@ export class ClimateDashboard {
 
   snapshot() {
     this.sample();
+    const generatedAt = Date.now();
+    const accounts = this.accounts();
     return {
-      generatedAt: Date.now(),
-      accounts: this.accounts(),
+      generatedAt,
+      accounts,
       lastCommand: this.lastCommand,
       devices: [...this.devices.values()].map((device) => ({
         ...device,
+        temperatureRefresh: device.type === 'Thermostat' && expiredTemperature(device, generatedAt) ?
+          this.temperatureRefreshStatus(device, accounts, generatedAt) : undefined,
         scheduleControls: device.type === 'Thermostat' ? this.schedules.snapshot(device.serial) : undefined,
         temperatureTarget: device.type === 'Thermostat' ? this.temperatureTarget(device.serial) : undefined,
         runtime: device.type === 'Thermostat' ? this.ledger.summary(device.serial) : undefined,
@@ -339,16 +348,74 @@ export class ClimateDashboard {
     }
   }
 
-  refreshFeedback(serial) {
+  // All thermostats and sensors on an account share one Google Observe stream.
+  // Starting a refresh is not proof of a new temperature. Only ingestion updates its timestamp.
+  requestObservation(device, now) {
+    const previous = this.feedbackRequests.get(device.account);
+    if (previous && now - previous.at < REFRESH_WINDOW) {
+      return false;
+    }
+    const request = { at: now, started: false };
+    this.feedbackRequests.set(device.account, request);
+    try {
+      request.started = this.refresh?.(device.id) === true;
+    } catch {
+      this.log?.warn?.('Nest feedback could not be refreshed. Check the thermostat connection.');
+    }
+    return request.started;
+  }
+
+  refreshFeedback(serial, now = Date.now()) {
     const device = this.devices.get(serial);
     if (device?.type !== 'Thermostat' || !this.accounts().some((account) => account.id === device.account && account.authorised)) {
       return false;
     }
-    try {
-      return this.refresh?.(device.id) === true;
-    } catch {
-      this.log?.warn?.('Nest feedback could not be refreshed. Check the thermostat connection.');
-      return false;
+    return this.requestObservation(device, now);
+  }
+
+  temperatureRefreshStatus(device, accounts, now) {
+    const account = accounts.find((entry) => entry.id === device.account);
+    const request = this.feedbackRequests.get(device.account);
+    const recent = request && now - request.at < REFRESH_WINDOW;
+    const connected = Boolean(account?.authorised && device.data.online === true && device.id && this.refresh);
+    const retryAt = connected ? this.temperatureRetries.get(device.account)?.nextAt ?? null : null;
+    return {
+      pending: Boolean(connected && recent && request.started),
+      // An already requested observation may stay silent before its first message.
+      canRefresh: Boolean(connected && !recent && (account.observing || retryAt)),
+      retryAt,
+    };
+  }
+
+  retryTemperature(device, now) {
+    const attempts = Math.min(4, (this.temperatureRetries.get(device.account)?.attempts ?? 0) + 1);
+    const delay = Math.min(5, 2 ** (attempts - 1)) * 60000;
+    this.temperatureRetries.set(device.account, { attempts, nextAt: now + delay });
+    return this.requestObservation(device, now);
+  }
+
+  checkTemperatures(now = Date.now()) {
+    const accounts = this.accounts();
+    const selected = new Set((this.automation?.rules ?? []).filter((rule) => rule.enabled).flatMap((rule) => rule.sourceIds));
+    const waiting = new Map();
+    for (const device of this.devices.values()) {
+      if (device.type !== 'Thermostat' && !(device.type === 'TemperatureSensor' && selected.has('nest:' + device.id))) {
+        continue;
+      }
+      if (device.data.online === true && device.id && expiredTemperature(device, now)) {
+        waiting.set(device.account, device);
+      }
+    }
+    for (const id of this.temperatureRetries.keys()) {
+      if (!waiting.has(id)) {
+        this.temperatureRetries.delete(id);
+      }
+    }
+    for (const [id, device] of waiting) {
+      const status = this.temperatureRefreshStatus(device, accounts, now);
+      if (status.canRefresh && now >= (status.retryAt ?? 0)) {
+        this.retryTemperature(device, now);
+      }
     }
   }
 
@@ -403,6 +470,16 @@ export class ClimateDashboard {
 
   async control(payload) {
     const device = this.devices.get(payload?.serial);
+    if (payload?.action === 'refreshTemperature') {
+      const now = Date.now();
+      if (device?.type !== 'Thermostat' || !expiredTemperature(device, now) ||
+          !this.temperatureRefreshStatus(device, this.accounts(), now).canRefresh) {
+        return { accepted: false, message: 'Refresh unavailable. Checking the latest Nest status.' };
+      }
+      const started = this.retryTemperature(device, now);
+      return { accepted: started, message: started ? 'Waiting for a temperature report from Nest.' :
+        'Nest refresh unavailable. The bridge will retry automatically.' };
+    }
     const account = this.accounts().find((item) => item.id === device?.account);
     if (!device || !account?.authorised || !account.observing || device.needsUpdate || device.data.online !== true) {
       throw new Error('Device connection unavailable. Refresh and try again.');

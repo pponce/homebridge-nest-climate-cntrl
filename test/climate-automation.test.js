@@ -3857,3 +3857,58 @@ test('a temperature rule explains an account outage and waits for fresh feedback
   await f.engine.tick();
   assert.equal(f.commands.length, 1);
 });
+
+test('stale Nest inputs hold compensation without a restoration and resume on an unchanged fresh report', async (t) => {
+  for (const serial of ['T', 'S']) {
+    const f = await fixture(t, {});
+    const type = serial === 'T' ? 'Thermostat' : 'TemperatureSensor';
+    const update = () => f.dashboard.update(serial, type, {}, 'A', {
+      ready: true, generation: 1, invalidFields: [], temperatureReceivedAt: f.now(),
+    });
+    update();
+    f.rules({ temperature: [temperatureRule] });
+    await f.engine.tick();
+    await f.engine.tick();
+    assert.equal(f.commands.length, 1);
+    f.source('room').temperature = 26;
+    f.advance(15 * minute);
+    f.dashboard.update(serial, type, { current_humidity: 50 }, 'A');
+    assert.equal(f.engine.roomControl('T'), null);
+    await f.engine.tick();
+    assert.match(f.rule('rooms').reason, /fresh temperature/);
+    assert.equal(f.rule('rooms').explanation.heating.calculatedTarget, null);
+    assert.equal(f.rule('rooms').temperatureControl, 'waiting');
+    assert.equal(f.rule('rooms').paused, false);
+    f.advance(30 * minute);
+    await f.engine.tick();
+    assert.equal(f.commands.length, 1, 'Retain the target while waiting for a temperature report');
+    update();
+    await f.engine.tick();
+    assert.equal(f.commands.length, 2);
+    assert.equal(f.rule('rooms').desiredTemperature, 21);
+    assert.equal(f.commands[1].target_temperature_low, 20);
+  }
+});
+
+test('a temperature expiring during command preparation cancels the adjustment without consuming the interval', async (t) => {
+  const f = await fixture(t, {});
+  f.dashboard.update('T', 'Thermostat', {}, 'A', {
+    ready: true, generation: 1, invalidFields: [], temperatureReceivedAt: f.now() - 15 * minute + 1,
+  });
+  const persist = f.engine.persist.bind(f.engine);
+  f.engine.persist = async () => {
+    if (f.engine.leases.get('temperature:T')?.pending) {
+      f.advance(1);
+    }
+    return persist();
+  };
+  f.rules({ temperature: [temperatureRule] });
+  await f.engine.tick();
+  assert.equal(f.commands.length, 0);
+  assert.equal(f.engine.leases.size, 0);
+  f.dashboard.update('T', 'Thermostat', {}, 'A', {
+    ready: true, generation: 1, invalidFields: [], temperatureReceivedAt: f.now(),
+  });
+  await f.engine.tick();
+  assert.equal(f.commands.length, 1);
+});
