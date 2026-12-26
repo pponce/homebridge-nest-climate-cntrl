@@ -2,6 +2,7 @@
 // Test account lifecycle through public APIs with isolated HTTP responses and mocked timers.
 import assert from 'node:assert/strict';
 import { importSource } from './helpers/import-source.js';
+import { observedTraits } from '../src/google-feedback.js';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -62,7 +63,7 @@ const observeMethod = platformSource.slice(
   platformSource.indexOf('  async #observeGoogleAPI(uuid) {'), platformSource.indexOf('  async #processData('),
 );
 // Run the real auth manager and platform ingestion lifecycle together; only network I/O is replaced.
-const createRefreshHost = new Function('Connections', 'config', 'path', 'setTimeout', 'clearTimeout',
+const createRefreshHost = new Function('Connections', 'config', 'path', 'setTimeout', 'clearTimeout', 'observedTraits',
   'const __dirname = "."; const getProtoTypes = () => [{fullName: ".nest.trait.Fixture"}];' +
   'const DATA_SOURCE = {GOOGLE: "google"}; const GrpcTransport = {STATUS: {UNAUTHENTICATED: 16}};' +
   platformSource.match(/^const API_STREAM_.*$/gm).join('\n') + '\n' +
@@ -78,7 +79,8 @@ const createRefreshHost = new Function('Connections', 'config', 'path', 'setTime
 for (const closedBeforeRefresh of [false, true]) {
   test('token refresh restores target feedback; previous stream closed=' + closedBeforeRefresh, async (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] });
-    const host = createRefreshHost(Connections, { accounts: [account], options: { useGoogleAPI: true } }, path, setTimeout, clearTimeout);
+    const config = { accounts: [account], options: { useGoogleAPI: true } };
+    const host = createRefreshHost(Connections, config, path, setTimeout, clearTimeout, observedTraits);
     const manager = host.init();
     context.after(() => manager.shutdown());
     const [uuid, connection] = manager.entries().next().value;
@@ -646,7 +648,7 @@ const accepted = () => [{ access_token: 'oauth', expires_in: 3600 }, { jwt: 'jwt
 test('Google refresh invalidates stale data, retries ambiguous rejection and restores observation without a restart', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const config = { accounts: [legacyGoogle], options: { useGoogleAPI: true } };
-  const host = createRefreshHost(Connections, config, path, setTimeout, clearTimeout);
+  const host = createRefreshHost(Connections, config, path, setTimeout, clearTimeout, observedTraits);
   const invalid = [];
   host.dashboard = { invalidate: (id) => invalid.push(id) };
   const manager = host.init();
