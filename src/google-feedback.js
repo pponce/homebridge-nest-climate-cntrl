@@ -1,4 +1,27 @@
+import { isDeepStrictEqual } from 'node:util';
 import { temperatureEvidence } from './temperature-intent.js';
+
+// Accepted values take precedence. Only an identical heating action in the same
+// response can also confirm one. Equal temperatures alone can belong to different actions.
+export function observedTraits(traits) {
+  const key = (trait) => trait.traitId.resourceId + '/' + trait.traitId.traitLabel;
+  const accepted = traits.filter((trait) => trait.stateTypes.includes('ACCEPTED'));
+  const keys = new Set(accepted.map(key));
+  const confirmations = traits.filter((trait) => trait.traitId.traitLabel === 'target_temperature_settings' &&
+    trait.stateTypes.includes('CONFIRMED') && !trait.stateTypes.includes('ACCEPTED'));
+  return [
+    ...traits.filter((trait) => !keys.has(key(trait))),
+    ...accepted.map((trait) => {
+      const values = trait.patch?.values;
+      if (trait.traitId.traitLabel === 'target_temperature_settings' && !trait.stateTypes.includes('CONFIRMED') &&
+          Number.isFinite(values?.targetTemperature?.heatingTarget?.value) &&
+          confirmations.some((other) => key(other) === key(trait) && isDeepStrictEqual(other.patch?.values, values))) {
+        return { ...trait, stateTypes: [...trait.stateTypes, 'CONFIRMED'] };
+      }
+      return trait;
+    }),
+  ];
+}
 
 // Preserve observation provenance separately from the last-known device values.
 // Version counters are diagnostic metadata until ordering across state types is established.

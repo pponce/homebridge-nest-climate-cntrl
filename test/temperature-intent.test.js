@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { manualSource, monitorHeating, recordDesired, preciseReadings } from '../src/temperature-intent.js';
+import { manualSource, manualVerification, monitorHeating, recordDesired, preciseReadings } from '../src/temperature-intent.js';
 
 test('four uninterrupted hours below target warn once and clear on interruption or reaching target', () => {
   const state = {};
@@ -56,4 +56,30 @@ test('unconfirmed, stale, mismatched and replayed actions cannot establish inten
   const sensor = { current_temperature: 21 };
   preciseReadings(sensor, { temperature: { measured: 21.23 } }, 'TemperatureSensor');
   assert.equal(sensor.current_temperature, 21.23);
+});
+
+test('verification history explains individual failures without retaining raw actor information', () => {
+  const now = 1800000000000;
+  const evidence = { method: 'LOCAL', at: now, heat: 20, originator: 'PRIVATE_ACTOR' };
+  const target = { generation: 2, stateTypes: ['CONFIRMED'], receivedAt: now };
+  const check = (temperature = {}, meta = {}, state = {}) => {
+    const feedback = { generation: 2, temperature: { ...evidence, ...temperature }, target: { ...target, ...meta } };
+    const result = manualVerification(state, { feedback }, 20, now);
+    assert.ok(!JSON.stringify(result).includes('PRIVATE_ACTOR'));
+    return result.report;
+  };
+  assert.deepEqual(check(), { method: 'LOCAL', at: now, status: 'CONFIRMED' });
+  assert.match(check({ at: null }).failure, /action time/);
+  assert.match(check({ method: 'REMOTE' }).failure, /manual temperature choice/);
+  assert.match(check({ method: null }).failure, /no source/);
+  assert.equal(check({ method: 'private@email.invalid' }).method, null);
+  assert.match(check({ heat: 19 }).failure, /different heating target/);
+  assert.match(check({}, { stateTypes: [] }).failure, /no confirmation/);
+  assert.match(check({}, { stateTypes: ['ACCEPTED'] }).failure, /has not confirmed/);
+  assert.match(check({}, { generation: 1 }).failure, /different connection/);
+  assert.match(check({}, { receivedAt: now + 8000 }).failure, /inconsistent/);
+  assert.match(check({ at: now - 120001 }).failure, /two minutes/);
+  assert.match(check({}, {}, { lastActorAt: now }).failure, /already been processed/);
+  assert.match(check({}, {}, { ignoreActionsThrough: now }).failure, /predates/);
+  assert.match(check({ method: 'IOS' }, {}, { recentTargets: [{ at: now, value: 20 }] }).failure, /plugin command/);
 });

@@ -43,22 +43,74 @@ export function preciseReadings(safe, feedback, type) {
   }
 }
 
-export function manualSource(state, device, actual, now) {
+// Keep only the channel, action time and confirmation state, never the raw actor.
+export function targetReport(device) {
   const evidence = device.feedback?.temperature;
+  const types = device.feedback?.target?.stateTypes;
+  return {
+    method: /^[A-Z_]{2,60}$/.test(evidence?.method) ? evidence.method : null,
+    at: Number.isSafeInteger(evidence?.at) && evidence.at > 0 ? evidence.at : null,
+    status: types?.includes('CONFIRMED') ? 'CONFIRMED' : types?.includes('ACCEPTED') ? 'ACCEPTED' : 'UNKNOWN',
+  };
+}
+
+export function manualVerification(state, device, actual, now) {
+  const report = targetReport(device);
+  const { method, at, status } = report;
   const target = device.feedback?.target;
-  const at = evidence?.at;
-  if (!MANUAL.has(evidence?.method) || evidence.heat !== actual || !Number.isFinite(at) ||
-      !target?.stateTypes?.includes('CONFIRMED') || target.generation !== device.feedback.generation ||
-      !Number.isFinite(target.receivedAt) || target.receivedAt < at - 5000 || target.receivedAt > now + 5000 ||
-      at <= (state.lastActorAt ?? 0) || at <= (state.ignoreActionsThrough ?? 0) || at > now + 5000 || now - at > 2 * MINUTE) {
-    return null;
+  const reject = (failure) => ({ report: { ...report, failure } });
+  if (!method) {
+    return reject('Google supplied no source for this change.');
+  }
+  if (!MANUAL.has(method)) {
+    return reject('This source does not establish a manual temperature choice.');
+  }
+  if (device.feedback.temperature.heat !== actual) {
+    return reject('The action refers to a different heating target.');
+  }
+  if (!at) {
+    return reject('Google supplied no valid action time.');
+  }
+  if (!Number.isInteger(target?.generation) || target.generation !== device.feedback.generation) {
+    return reject('The target report belongs to a different connection or is missing.');
+  }
+  if (!Number.isFinite(target.receivedAt) || target.receivedAt < at - 5000 || target.receivedAt > now + 5000 || at > now + 5000) {
+    return reject('The action and report times are inconsistent.');
+  }
+  if (now - at > 2 * MINUTE) {
+    return reject('The action is more than two minutes old.');
+  }
+  if (at <= (state.lastActorAt ?? 0)) {
+    return reject('This action time has already been processed.');
+  }
+  // A reconnect may repeat old actions. Allow only the exact, previously eligible
+  // accepted action during its original check, with a new report on the live stream.
+  const check = state.verifyingTarget;
+  const pending = check?.pending;
+  if (at <= (state.ignoreActionsThrough ?? 0) &&
+      !(pending?.at === at && pending.method === method && check.value === actual &&
+        target.receivedAt >= pending.receivedAt && now >= check.since && now - check.since <= MINUTE)) {
+    return reject('The action predates the current connection or control session.');
   }
   // Our Google writes also use the iOS method. An echoed command is never a room preference.
-  if (evidence.method === 'IOS' && state.recentTargets?.some((item) =>
+  if (method === 'IOS' && state.recentTargets?.some((item) =>
     Math.abs(item.value - actual) < 0.26 && Math.abs(item.at - at) < 2 * MINUTE)) {
-    return null;
+    return reject('The iOS action matches a recent plugin command.');
   }
-  return MANUAL.get(evidence.method);
+  if (device.data?.temperature_scale === 'F' && Math.abs((actual * 1.8 + 32) % 1 - 0.5) < 1e-5) {
+    return reject('A half-degree Fahrenheit target could round to either adjacent setting.');
+  }
+  if (status === 'ACCEPTED') {
+    return { ...reject('Google accepted the target but has not confirmed it.'), pending: { method, at, receivedAt: target.receivedAt } };
+  }
+  if (status !== 'CONFIRMED') {
+    return reject('Google supplied no confirmation status.');
+  }
+  return { report, source: MANUAL.get(method) };
+}
+
+export function manualSource(state, device, actual, now) {
+  return manualVerification(state, device, actual, now).source ?? null;
 }
 
 export function rememberCommand(state, value, at) {
@@ -78,9 +130,13 @@ export function manualDesired(rule, desired, previous, requested, scale) {
   return Math.max(9, Math.min(32, value));
 }
 
-export function addHistory(state, at, reason, before, after, nest) {
+export function addHistory(state, at, reason, before, after, nest, report) {
   state.targetHistory ??= [];
-  state.targetHistory.unshift({ at, reason, before: before ?? null, after: after ?? null, nest: nest ?? null });
+  const entry = { at, reason, before: before ?? null, after: after ?? null, nest: nest ?? null };
+  if (report) {
+    entry.report = report;
+  }
+  state.targetHistory.unshift(entry);
   state.targetHistory.length = Math.min(32, state.targetHistory.length);
 }
 

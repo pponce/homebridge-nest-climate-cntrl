@@ -8,7 +8,7 @@ import { fixtures, config, home } from './helpers/discovery-fixtures.js';
 import { DATA_SOURCE } from '../src/consts.js';
 import { ClimateDashboard } from '../src/climate-dashboard.js';
 import { ClimateAutomation } from '../src/climate-automation.js';
-import { climateFeedback } from '../src/google-feedback.js';
+import { climateFeedback, observedTraits } from '../src/google-feedback.js';
 import { sensorSources } from '../homebridge-ui/public/sensor-preview.js';
 
 const { processRawData } = await importSource(new URL('../src/plugins/thermostat.js', import.meta.url));
@@ -19,7 +19,7 @@ const method = system.slice(system.indexOf('  async #observeGoogleAPI(uuid) {'),
 const makeHost = new Function(
   'path', '__dirname', 'getProtoTypes', 'DATA_SOURCE', 'HomeKitDevice', 'GrpcTransport',
   'clearTimeout', 'setTimeout', 'API_STREAM_LOOP_INTERVAL', 'API_STREAM_RETRY_MAX', 'API_STREAM_RETRY_INITIAL',
-  'connection', 'raw', 'dashboard', 'map', 'config', 'climateFeedback',
+  'connection', 'raw', 'dashboard', 'map', 'config', 'climateFeedback', 'observedTraits',
   'return new class { #connections = new Map([["A",connection]]); #rawData = raw; #trackedDevices = new Map();' +
   ' config = { options: { useGoogleAPI: true } }; dashboard = dashboard;' +
   ' async #processData(uuid, changes) { for (const [serial,result] of Object.entries(map(undefined,raw,config,undefined,changes))) {' +
@@ -50,7 +50,7 @@ async function setup() {
   const raw = { STRUCTURE_HOME: structuredClone(home) };
   const host = makeHost(path, '.', () => [{ fullName: '.nest.trait.Fixture' }], DATA_SOURCE, {},
     { STATUS: { UNAUTHENTICATED: 16 } }, () => {}, () => 1, 1000, 60000, 5000,
-    connection, raw, dashboard, processRawData, config, climateFeedback);
+    connection, raw, dashboard, processRawData, config, climateFeedback, observedTraits);
   const trait = (label, values, state = 'ACCEPTED', version = 1) => ({ traitId: {
     resourceId: 'DEVICE_TEST', traitLabel: label }, stateTypes: [state], monotonicVersion: version,
   patch: { values: structuredClone(values) } });
@@ -196,6 +196,49 @@ test('Google feedback keeps source precision, method and time but no actor ident
     assert.ok(!JSON.stringify(device).includes('PRIVATE_ACTOR'));
     await f.send({ traitStates: [f.trait('eco_mode_state', { ecoMode: 'ECO_MODE_MANUAL_ECO' })] });
     assert.equal(f.dashboard.devices.get('TEST').feedback.temperature.heat, null);
+  } finally {
+    await f.finish();
+  }
+});
+
+test('separate Google statuses confirm only the identical heating action in the same response', async () => {
+  const f = await setup();
+  const values = { enabled: { value: true }, targetTemperature: {
+    setpointType: 'SET_POINT_TYPE_HEAT', heatingTarget: { value: 22.27 },
+    currentActorInfo: { method: 'HVAC_ACTOR_METHOD_LOCAL', timeOfAction: { seconds: '1775000000', nanos: 250000000 } },
+  } };
+  const accepted = f.trait('target_temperature_settings', values, 'ACCEPTED', 7);
+  const confirmed = f.trait('target_temperature_settings', values, 'CONFIRMED', 6);
+  const device = () => f.dashboard.devices.get('TEST');
+  try {
+    for (const pair of [[confirmed, accepted], [accepted, confirmed]]) {
+      await f.send({ traitStates: structuredClone(pair) });
+      assert.deepEqual(device().feedback.target.stateTypes, ['ACCEPTED', 'CONFIRMED']);
+      assert.equal(device().feedback.target.monotonicVersion, '7');
+      assert.equal(device().feedback.temperature.method, 'LOCAL');
+    }
+    for (const mismatch of ['target', 'actor', 'time', 'mode', 'device']) {
+      const other = structuredClone(confirmed);
+      const action = other.patch.values.targetTemperature;
+      if (mismatch === 'target') {
+        action.heatingTarget.value = 22.28;
+      } else if (mismatch === 'actor') {
+        action.currentActorInfo.method = 'HVAC_ACTOR_METHOD_IOS';
+      } else if (mismatch === 'time') {
+        action.currentActorInfo.timeOfAction.nanos++;
+      } else if (mismatch === 'mode') {
+        action.setpointType = 'SET_POINT_TYPE_COOL';
+      } else {
+        other.traitId.resourceId = 'DEVICE_OTHER';
+      }
+      await f.send({ traitStates: [structuredClone(accepted), other] });
+      assert.deepEqual(device().feedback.target.stateTypes, ['ACCEPTED'], mismatch);
+      assert.equal(device().data.target_temperature_low, 22.27);
+    }
+    await f.send({ traitStates: [{ ...accepted, stateTypes: ['CONFIRMED', 'ACCEPTED'] }] });
+    assert.deepEqual(device().feedback.target.stateTypes, ['CONFIRMED', 'ACCEPTED']);
+    await f.send({ traitStates: [accepted] });
+    assert.deepEqual(device().feedback.target.stateTypes, ['ACCEPTED']);
   } finally {
     await f.finish();
   }

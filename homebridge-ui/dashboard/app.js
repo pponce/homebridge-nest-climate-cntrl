@@ -2458,7 +2458,9 @@ function renderHeatingFeedback(host, runtime) {
       new Date(runtime.heatingWarningSince).toLocaleString() + '. Check the desired temperature, sensors and heating system.', 'callout warning'));
   }
   if (runtime?.verifyingTarget) host.append(el('p', 'Checking the reported Nest target of ' + formatTemp(runtime.verifyingTarget.value) +
-    '. If the source stays unclear for one minute, automatic control pauses for review.', 'callout warning'));
+    '. Automatic adjustments are on hold. If the change stays unverified for one minute, control pauses until the previous Nest target is confirmed or you select Resume.', 'callout warning'));
+  if (runtime?.targetRecovery) host.append(el('p', 'Waiting for Google to confirm the previous Nest target of ' +
+    formatTemp(runtime.targetRecovery.expected) + '. Automatic control also requires current sensor readings and an eligible rule.', 'callout warning'));
   if (Number.isFinite(runtime?.missingSince)) host.append(el('p', 'Waiting for sensor readings since ' +
     new Date(runtime.missingSince).toLocaleTimeString() + '.', 'callout warning'));
   if (runtime?.targetHistory?.length) {
@@ -2476,8 +2478,19 @@ function renderHeatingFeedback(host, runtime) {
       row.append(el('small', new Date(item.at).toLocaleString()), el('strong', item.reason));
       const change = Number.isFinite(item.before) && item.before !== item.after ? formatTemp(item.before) + ' → ' : '';
       const room = Number.isFinite(item.after) ? 'Room target ' + change + formatTemp(item.after) : '';
-      const nest = Number.isFinite(item.nest) ? 'Nest ' + formatTemp(item.nest) : '';
-      row.append(el('span', [room, nest].filter(Boolean).join(' · '))); list.append(row);
+      const nest = Number.isFinite(item.nest) ? 'Nest heating target ' + formatTemp(item.nest) : '';
+      row.append(el('span', [room, nest].filter(Boolean).join(' · ')));
+      if (item.report) {
+        const { method, status, at, failure } = item.report;
+        const name = { LOCAL: 'Wall thermostat', IOS: 'iOS app', ANDROID: 'Android app', WEB: 'Web app' }[method];
+        const source = name || (method ? method.replaceAll('_', ' ').toLowerCase() : 'unknown');
+        const confirmation = status === 'CONFIRMED' ? 'Confirmed by Google' :
+          status === 'ACCEPTED' ? 'Accepted by Google, awaiting confirmation' : 'Confirmation status unknown';
+        row.append(el('span', 'Reported source · ' + source + ' · ' + confirmation));
+        if (Number.isFinite(at)) row.append(el('small', 'Action time · ' + new Date(at).toLocaleString()));
+        if (failure) row.append(el('span', failure));
+      }
+      list.append(row);
     }
     history.append(list); host.append(history);
   }
@@ -2536,6 +2549,10 @@ function renderRuleRuntime(rule) {
     const actions = el('div', undefined, 'timer-buttons');
     for (const [label, action] of [[current.paused ? 'Resume automatic control' : rule.kind === 'temperature' ? 'Pause thermostat automation' : 'Pause rule', current.paused ? 'resume' : 'pause'], ...(rule.kind === 'presence' ? [['Force Home · 1 hour', 'home'], ['Force Away · 1 hour', 'away'], ['Resume automatic presence', 'resume']] : [])]) {
       const item = button(label, () => ruleCommand(rule.id, action), 'button secondary'); item.disabled = state.dirty; actions.append(item);
+    }
+    if (current.targetRecovery) {
+      const hold = button('Keep paused until I resume', () => ruleCommand(rule.id, 'pause'), 'button secondary');
+      hold.disabled = state.dirty; actions.append(hold);
     }
     if (rule.kind === 'temperature' && rule.targetMode === undefined && !current.paused && ['manual', 'schedule'].includes(current.targetSource)) {
       const reset = button('Use saved room target', () => ruleCommand(rule.id, 'resetTarget'));

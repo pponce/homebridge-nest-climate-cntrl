@@ -163,11 +163,11 @@ test('overview explains bounded thermostat compensation and removes unavailable 
   assert.equal(f.rule('rooms').explanation.sources[1].temperature, null);
 });
 
-function reportDial(f, value, method = 'LOCAL', at = f.now() + 1, status = 'CONFIRMED') {
+function reportDial(f, value, method = 'LOCAL', at = f.now() + 1, status = 'CONFIRMED', generation = 1) {
   f.advance(1);
   f.dashboard.update('T', 'Thermostat', { target_temperature_low: Math.round(value * 2) / 2 }, 'A', {
-    generation: 1, ready: true, invalidFields: [],
-    target: { generation: 1, receivedAt: f.now(), stateTypes: [status] },
+    generation, ready: true, invalidFields: [],
+    target: { generation, receivedAt: f.now(), stateTypes: [status] },
     temperature: { heat: value, method, at },
   });
 }
@@ -3910,5 +3910,189 @@ test('a temperature expiring during command preparation cancels the adjustment w
     ready: true, generation: 1, invalidFields: [], temperatureReceivedAt: f.now(),
   });
   await f.engine.tick();
+  assert.equal(f.commands.length, 1);
+});
+
+test('a pending manual action survives an Observe refresh only with the same target, method and original time', async (t) => {
+  for (const variant of ['match', 'method', 'time', 'value', 'restart', 'late']) {
+    const f = await fixture(t, { temperature: [{ ...temperatureRule, manualTargetBehavior: 'exact' }] });
+    await f.engine.tick();
+    let refreshes = 0;
+    f.dashboard.refresh = () => {
+      refreshes++;
+      f.dashboard.invalidate('A');
+      return true;
+    };
+    const at = f.now() + 1;
+    reportDial(f, 20, 'LOCAL', at, 'ACCEPTED');
+    await f.engine.tick();
+    f.advance(30000);
+    await f.engine.tick();
+    assert.equal(refreshes, 1);
+    assert.match(f.rule('rooms').targetHistory[0].report.failure, /has not confirmed/);
+    assert.equal(f.rule('rooms').targetHistory.filter((entry) => entry.report).length, 1);
+    await f.engine.tick();
+    f.advance(variant === 'late' ? 31000 : 5000);
+    f.dashboard.update('S', 'TemperatureSensor', { current_temperature: 20 }, 'A');
+    reportDial(f, variant === 'value' ? 19 : 20, variant === 'method' ? 'WEB' : 'LOCAL',
+      variant === 'time' ? at + 1 : at, 'CONFIRMED', 2);
+    const engine = variant === 'restart' ? await restartFixture(f) : f.engine;
+    await engine.tick();
+    const state = engine.snapshot().rules[0];
+    assert.equal(state.desiredTemperature, variant === 'match' ? 20 : 21, variant);
+    if (variant === 'match') {
+      assert.equal(state.verifyingTarget, undefined);
+      const event = state.targetHistory.find((entry) => entry.reason.includes('Wall thermostat'));
+      assert.deepEqual(event.report, { method: 'LOCAL', at, status: 'CONFIRMED' });
+    } else {
+      assert.match(state.targetHistory[0].report.failure, /predates/, variant);
+      assert.equal(f.commands.length, 1);
+    }
+    if (engine !== f.engine) {
+      await engine.stop();
+    }
+  }
+});
+
+async function unexplainedChange(f) {
+  await f.engine.tick();
+  reportDial(f, 19, 'REMOTE');
+  await f.engine.tick();
+  f.advance(minute);
+  await f.engine.tick();
+  assert.ok(f.engine.snapshot().rules.every((rule) => rule.paused));
+}
+
+test('a temporary 72 to 71.1 F Nest target change can recover days later without adopting the drop or repeating a write', async (t) => {
+  const f = await fixture(t, {});
+  f.dashboard.update('T', 'Thermostat', { physical_temperature: 20, temperature_scale: 'F' }, 'A');
+  reportDial(f, celsius(72));
+  f.rules({ temperature: [{ ...temperatureRule, targetMode: 'follow', manualTargetBehavior: 'exact' }] });
+  await f.engine.tick();
+  reportDial(f, celsius(71.1), null);
+  await f.engine.tick();
+  f.advance(minute);
+  await f.engine.tick();
+  const hold = f.rule('rooms');
+  assert.equal(hold.paused, true);
+  assert.equal(hold.targetRecovery.expected, celsius(72));
+  assert.equal(hold.targetHistory[0].nest, celsius(71.1));
+  assert.equal(hold.targetHistory[0].report.status, 'CONFIRMED');
+  assert.match(hold.targetHistory[0].report.failure, /no source/);
+  f.advance(3 * 24 * 60 * minute);
+  reportDial(f, celsius(72), null, null, 'ACCEPTED');
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').paused, true);
+  reportDial(f, celsius(72), null, null);
+  await f.engine.tick();
+  await f.engine.tick();
+  const state = f.rule('rooms');
+  assert.equal(state.paused, false);
+  assert.equal(state.temperatureControl, 'active');
+  assert.equal(state.desiredTemperature, celsius(72));
+  assert.equal(state.targetRecovery, undefined);
+  assert.equal(state.targetHistory.filter((entry) => entry.reason.includes('pause cleared')).length, 1);
+  assert.equal(f.commands.length, 0);
+});
+
+test('automatic recovery needs the confirmed previous Nest target and healthy inputs, and respects the adjustment interval', async (t) => {
+  const f = await fixture(t);
+  await unexplainedChange(f);
+  assert.equal(f.rule('rooms').targetRecovery.expected, 22.5);
+  for (const [value, meta] of [[21, {}], [22.4, {}], [22.5, { generation: 0 }], [22.5, { receivedAt: f.now() - 1 }]]) {
+    reportDial(f, value);
+    Object.assign(f.dashboard.devices.get('T').feedback.target, meta);
+    await f.engine.tick();
+    assert.equal(f.rule('rooms').paused, true);
+  }
+  reportDial(f, 22.5);
+  f.accounts[0].observing = false;
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').paused, true);
+  f.accounts[0].observing = true;
+  for (const [key, blocked, restored] of [['temperature_lock', true, false], ['eco_mode', true, false], ['hvac_mode', 'off', 'heat']]) {
+    f.dashboard.update('T', 'Thermostat', { [key]: blocked }, 'A');
+    await f.engine.tick();
+    assert.equal(f.rule('rooms').paused, true);
+    f.dashboard.update('T', 'Thermostat', { [key]: restored }, 'A');
+  }
+  f.source('room').stale = true;
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').paused, true);
+  f.source('room').stale = false;
+  f.source('room').temperature = 24;
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').temperatureControl, 'interval');
+  assert.equal(f.rule('rooms').desiredTemperature, 21);
+  assert.equal(f.commands.length, 1);
+  f.advance(5 * minute);
+  await f.engine.tick();
+  assert.equal(f.commands.length, 2);
+});
+
+test('saved unverified pauses recover across restart only with evidence, no override and no restart pause policy', async (t) => {
+  for (const mode of ['current', 'legacy', 'orphan', 'restart', 'manual', 'failure', 'fixed', 'policy']) {
+    const f = await fixture(t);
+    await unexplainedChange(f);
+    const state = f.engine.states.get('rooms');
+    if (['legacy', 'orphan', 'restart'].includes(mode)) {
+      delete state.targetRecovery;
+      state.thermostatPause = state.reason = 'Nest changed without a confirmed source. Review the room target and Resume when ready.';
+      if (mode === 'orphan') {
+        delete state.targetHistory;
+      }
+    }
+    f.options.pauseOnRestart = mode === 'restart';
+    if (mode === 'manual') {
+      await f.engine.control({ id: 'rooms', action: 'pause' });
+    } else if (mode === 'failure') {
+      f.engine.pause(state, 'Command or state storage failed.');
+    } else if (mode === 'fixed') {
+      f.rules({ temperature: [{ ...temperatureRule, targetMode: 'fixed' }] });
+    } else if (mode === 'policy') {
+      f.rules({ temperature: [{ ...temperatureRule, manualTargetBehavior: 'pause' }] });
+    }
+    await f.engine.persist();
+    const restarted = await restartFixture(f);
+    assert.equal(restarted.snapshot().rules[0].paused, true);
+    reportDial(f, 22.5, 'LOCAL', f.now(), 'CONFIRMED', 2);
+    await restarted.tick();
+    const rule = restarted.snapshot().rules[0];
+    assert.equal(rule.paused, !['current', 'legacy'].includes(mode), mode);
+    assert.equal(f.commands.length, 1);
+    await restarted.stop();
+  }
+});
+
+test('an unverified pause follows thermostat ownership and recovers into the current time window', async (t) => {
+  const f = await fixture(t, { temperature: windowRules() });
+  await unexplainedChange(f);
+  f.advance(5 * minute);
+  await f.engine.tick();
+  assert.ok(f.engine.snapshot().rules.every((rule) => rule.paused));
+  reportDial(f, 22.5);
+  await f.engine.tick();
+  assert.equal(f.rule('night').phase, 'scheduled');
+  assert.equal(f.rule('day').temperatureControl, 'active');
+  assert.equal(f.rule('day').desiredTemperature, 21);
+  assert.equal(f.commands.length, 1);
+});
+
+test('brief changes wait for a precise current confirmation before clearing the hold', async (t) => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  reportDial(f, 19, 'REMOTE');
+  await f.engine.tick();
+  reportDial(f, 22.4);
+  await f.engine.tick();
+  assert.match(f.rule('rooms').targetHistory[0].report.failure, /precise/);
+  reportDial(f, 22.5, 'LOCAL', f.now(), 'ACCEPTED');
+  await f.engine.tick();
+  assert.match(f.rule('rooms').targetHistory[0].report.failure, /new confirmation/);
+  assert.equal(f.rule('rooms').temperatureControl, 'waiting');
+  reportDial(f, 22.5);
+  await f.engine.tick();
+  assert.equal(f.rule('rooms').temperatureControl, 'active');
+  assert.equal(f.rule('rooms').targetHistory[0].reason, 'Temporary Nest change cleared');
   assert.equal(f.commands.length, 1);
 });

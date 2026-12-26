@@ -1,4 +1,15 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.25
+
+**Automatic recovery after a temporary Nest heating target change**
+
+- In **Follow thermostat and schedule** mode, the rule keeps your room target while it checks an unexplained Nest change. After one minute it pauses adjustments. Control can resume automatically when Google confirms the previous Nest heating target and the active rule has current readings.
+- A connection refresh can finish checking a pending manual adjustment. Google’s acceptance and confirmation are combined only when they describe the same action.
+- **Temperature change history** distinguishes the Nest heating target from the room target. Verification events show the reported source, action time when available, confirmation status and the reason a change could not be verified.
+- Select **Keep paused until I resume** to take manual control during recovery. User pauses, fixed-target overrides, failed commands and the **Pause after bridge restart** setting still require **Resume**.
+
+Existing installations need no configuration changes. Saved pauses can recover when the rule history identifies an unverified change and Google confirms the previous heating target. See [room targets and recovery](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/v0.6.25/WEB_DASHBOARD.md#room-target-modes-manual-changes-and-nest-schedules).
+
 ## v0.6.24
 
 **Automatic Nest temperature refresh and clearer thermostat cards**

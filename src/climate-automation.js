@@ -1,4 +1,6 @@
-import { manualDesired, manualSource, rememberCommand, recordDesired, addHistory, monitorHeating } from './temperature-intent.js';
+import {
+  manualDesired, manualVerification, targetReport, rememberCommand, recordDesired, addHistory, monitorHeating,
+} from './temperature-intent.js';
 import { heatingTarget } from './heating-tuning.js';
 export { heatingTarget } from './heating-tuning.js';
 import { occupancyConditionStatus } from '../homebridge-ui/public/occupancy-condition.js';
@@ -25,6 +27,10 @@ const MINUTE = 60000;
 const ACK_TIMEOUT = 2 * MINUTE;
 const FEEDBACK_REFRESH_DELAY = 30000;
 const MAX_FEEDBACK_REFRESH_DELAY = 5 * MINUTE;
+const LEGACY_UNVERIFIED = 'Nest changed without a confirmed source. Review the room target and Resume when ready.';
+const UNVERIFIED_PAUSE = 'Nest reported an unverified change. Control resumes when Google confirms the previous Nest target ' +
+  'and the rule is ready. Review the target before choosing Resume yourself.';
+const UNVERIFIED_EVENT = 'Unverified Nest change. Control paused';
 const LEGACY_SCHEDULE_TIMEOUT = 'Nest did not confirm its scheduled heating target. Review it, then Resume automatic control.';
 // Nest's mapped feedback is rounded to 0.5 °C, including whole-Fahrenheit targets.
 // A 0.26 °C tolerance accepts that rounding while detecting the next reported half-degree step.
@@ -33,6 +39,17 @@ const fresh = (source, now) =>
   source?.available === true && Number.isFinite(source.lastReadAt) && source.lastReadAt <= now + 1000 && now - source.lastReadAt <= 90000;
 const target = (device) => device?.data.target_temperature_low ?? device?.data.target_temperature;
 const validTarget = (value) => Number.isFinite(value) && value >= 9 && value <= 32;
+// A new, precise report is required to lift a hold. The wider tolerance for
+// matching rounded command feedback must not clear a different heating target.
+function confirmedReturn(device, expected, since, now) {
+  const meta = device.feedback?.target;
+  const actual = target(device);
+  return validTarget(actual) && Math.abs(actual - expected) <= 0.01 && device.feedback?.temperature?.heat === actual &&
+    Number.isInteger(meta?.generation) && meta.generation === device.feedback.generation &&
+    Number.isFinite(meta.receivedAt) && meta.receivedAt > since && meta.receivedAt <= now + 5000 &&
+    meta.stateTypes?.includes('CONFIRMED');
+}
+
 const desiredTarget = desiredRoomTarget;
 const flatten = (rules) => [...rules.temperature, ...rules.fans, ...rules.occupancy];
 
@@ -159,6 +176,10 @@ export class ClimateAutomation {
         if (state.rule.kind === 'temperature') {
           state.ignoreActionsThrough = this.now();
           delete state.heatingRun;
+          if (state.verifyingTarget) {
+            // The exception for an in-flight action ends with this bridge process.
+            delete state.verifyingTarget.pending;
+          }
           if (!Array.isArray(state.targetHistory) || state.targetHistory.length > 32) {
             delete state.targetHistory;
           }
@@ -233,6 +254,25 @@ export class ClimateAutomation {
         this.fanObservations = new Map(data.fanObservations);
       }
       this.sensorSetup.load(data.sensorSetups);
+      // An older pause has no recovery marker. Only migrate the original owning
+      // rule when its last event and every affected group's pause agree.
+      for (const state of this.states.values()) {
+        if (state.rule.kind !== 'temperature' || !state.paused || !state.controlStarted) {
+          continue;
+        }
+        const event = state.targetHistory?.[0];
+        if (state.thermostatPause === LEGACY_UNVERIFIED && event?.reason === UNVERIFIED_EVENT &&
+            Number.isFinite(event.at) && validTarget(state.referenceTarget)) {
+          const group = this.temperatureGroup(state.rule.thermostatId);
+          if (group.every((entry) => entry.paused && entry.thermostatPause === LEGACY_UNVERIFIED)) {
+            this.pause(state, UNVERIFIED_PAUSE);
+            state.targetRecovery = { expected: state.referenceTarget, since: event.at };
+          }
+        }
+        if (state.targetRecovery && state.thermostatPause === UNVERIFIED_PAUSE) {
+          state.restartPolicyPending = true;
+        }
+      }
       // Older schedule timeouts retained their pending event but latched every group off.
       // Only that exact recoverable pause may migrate; user/conflict/restart-policy pauses still win.
       for (const state of this.states.values()) {
@@ -346,7 +386,8 @@ export class ClimateAutomation {
         targetHistory: state.targetHistory,
         heatingWarningSince: state.heatingRun?.warned ? state.heatingRun.since : undefined,
         missingSince: state.missingSince,
-        verifyingTarget: state.verifyingTarget,
+        verifyingTarget: state.verifyingTarget && { since: state.verifyingTarget.since, value: state.verifyingTarget.value },
+        targetRecovery: state.targetRecovery,
         hasSchedule: state.scheduleKey !== undefined && state.scheduleKey !== null,
         nestTarget: target(this.dashboard.devices.get(state.rule.thermostatId)) ?? state.nestTarget,
         nestUpdatedAt: this.dashboard.devices.get(state.rule.thermostatId)?.lastUpdate,
@@ -728,7 +769,13 @@ export class ClimateAutomation {
     }
     this.temperatureWinners = new Map();
     const temperatures = states.filter((state) => state.rule.kind === 'temperature');
-    for (const state of temperatures.sort((a, b) => (b.rule.priority ?? 0) - (a.rule.priority ?? 0))) {
+    temperatures.sort((a, b) => (b.rule.priority ?? 0) - (a.rule.priority ?? 0));
+    for (const state of temperatures) {
+      if (state.targetRecovery) {
+        this.recoverTemperatureChange(state, temperatures);
+      }
+    }
+    for (const state of temperatures) {
       const serial = state.rule.thermostatId;
       const suspended = temperatures.find((entry) => entry.rule.thermostatId === serial && entry.thermostatPause);
       if (suspended) {
@@ -786,6 +833,7 @@ export class ClimateAutomation {
           (previous.lastWriteAt ?? 0) + (previous.rule.minimumIntervalMinutes ?? 5) * MINUTE);
         previous.controlStarted = false;
         previous.controlOwner = false;
+        delete previous.verifyingTarget;
         delete previous.manualTarget;
         delete previous.scheduleTarget;
         delete previous.roomTarget;
@@ -1135,16 +1183,20 @@ export class ClimateAutomation {
     }).finally(() => this.notifyState());
   }
 
+  temperatureGroup(serial) {
+    return [...this.states.values()].filter((entry) => entry.rule.kind === 'temperature' && entry.rule.thermostatId === serial);
+  }
+
   pause(state, reason) {
     if (state.rule.kind === 'temperature') {
-      for (const candidate of this.states.values()) {
-        if (candidate.rule.kind === 'temperature' && candidate.rule.thermostatId === state.rule.thermostatId) {
-          candidate.paused = true;
-          delete candidate.manualAdjustmentEpoch;
-          candidate.thermostatPause = reason;
-          candidate.phase = 'paused';
-          candidate.reason = reason;
-        }
+      for (const candidate of this.temperatureGroup(state.rule.thermostatId)) {
+        candidate.paused = true;
+        delete candidate.manualAdjustmentEpoch;
+        delete candidate.targetRecovery;
+        delete candidate.verifyingTarget;
+        candidate.thermostatPause = reason;
+        candidate.phase = 'paused';
+        candidate.reason = reason;
       }
     }
     state.paused = true;
@@ -1153,6 +1205,7 @@ export class ClimateAutomation {
   }
 
   resetTemperatureTarget(state, retainRoomTarget = false) {
+    delete state.targetRecovery;
     delete state.ecoCommandPending;
     delete state.ecoAwaitingOn;
     delete state.ecoSuspended;
@@ -1289,18 +1342,57 @@ export class ClimateAutomation {
     return true;
   }
 
-  verifyTemperatureChange(state, device, actual) {
-    const now = this.now();
-    if (!state.verifyingTarget) {
-      addHistory(state, now, 'Checking an unverified Nest change', desiredTarget(state), desiredTarget(state), actual);
+  recoverTemperatureChange(state, temperatures) {
+    const { expected, since } = state.targetRecovery;
+    const serial = state.rule.thermostatId;
+    const group = temperatures.filter((entry) => entry.rule.thermostatId === serial);
+    const winner = group.find((entry) => entry.rule.enabled && entry.windowStatus.active && entry.occupancyStatus?.matches !== false);
+    if (!state.paused || !state.rule.enabled || !state.controlStarted || state.thermostatPause !== UNVERIFIED_PAUSE ||
+        !validTarget(expected) || expected !== state.referenceTarget || !Number.isFinite(since) ||
+        !winner || winner.occupancyStatus?.matches !== true || this.leases.has('temperature:' + serial) ||
+        group.some((entry) => entry.paused && entry.thermostatPause !== UNVERIFIED_PAUSE || entry.manualTarget || entry.scheduleTarget) ||
+        [state, winner].some((entry) => temperatureTargetMode(entry.rule) === 'fixed' || entry.rule.manualTargetBehavior === 'pause')) {
+      return;
     }
-    const check = state.verifyingTarget ??= { since: now, value: actual };
+    const device = this.device(serial);
+    if (!this.connected(device) || device.data.hvac_mode !== 'heat' || device.data.eco_mode !== false ||
+        device.data.temperature_lock === true || device.data.can_heat === false || !nativeSensorAllowsHeating(device.data) ||
+        !this.sensorSetup.permits(winner.rule) || this.expiredInput(winner.rule, this.live.devices) ||
+        this.temperatureInputs(winner.rule) === null || !Number.isFinite(device.data.physical_temperature) ||
+        Math.abs(device.data.physical_temperature) > 100) {
+      return;
+    }
+    if (!confirmedReturn(device, expected, since, this.now())) {
+      return;
+    }
+    // Keep the room preference and normal write interval. The old lease is gone.
+    for (const entry of group) {
+      entry.paused = false;
+      delete entry.thermostatPause;
+      delete entry.targetRecovery;
+      entry.ignoreActionsThrough = this.now();
+    }
+    addHistory(state, this.now(), 'Previous Nest target confirmed. Automatic pause cleared',
+      desiredTarget(state), desiredTarget(state), target(device), targetReport(device));
+  }
+
+  verifyTemperatureChange(state, device, actual, verification) {
+    const now = this.now();
+    const { report, pending } = verification;
+    const check = state.verifyingTarget ??= { since: now };
+    if (check.value !== actual || check.report?.at !== report.at || check.report?.failure !== report.failure ||
+        check.report?.method !== report.method ||
+        check.report?.status !== report.status) {
+      addHistory(state, now, 'Checking an unverified Nest change', desiredTarget(state), desiredTarget(state), actual, report);
+    }
     check.value = actual;
+    check.report = report;
+    check.pending = pending;
     if (now - check.since >= MINUTE) {
-      addHistory(state, now, 'Unverified Nest change. Control paused', desiredTarget(state), desiredTarget(state), actual);
+      addHistory(state, now, UNVERIFIED_EVENT, desiredTarget(state), desiredTarget(state), actual, report);
       this.leases.delete('temperature:' + state.rule.thermostatId);
-      this.pause(state, 'Nest changed without a confirmed source. Review the room target and Resume when ready.');
-      delete state.verifyingTarget;
+      this.pause(state, UNVERIFIED_PAUSE);
+      state.targetRecovery = { expected: state.referenceTarget, since: now };
       return false;
     }
     if (!check.refreshed && now - check.since >= FEEDBACK_REFRESH_DELAY) {
@@ -1381,18 +1473,27 @@ export class ClimateAutomation {
         this.pause(state, 'Nest’s target changed manually. Resume when ready to use the room-temperature group again.');
         return false;
       }
-      const source = manualSource(state, device, actual, this.now());
-      const scale = device.data.temperature_scale;
-      const halfStep = scale === 'F' && Math.abs((actual * 1.8 + 32) % 1 - 0.5) < 1e-5;
-      if (!source || halfStep) {
-        return this.verifyTemperatureChange(state, device, actual);
+      const verification = manualVerification(state, device, actual, this.now());
+      if (!verification.source) {
+        return this.verifyTemperatureChange(state, device, actual, verification);
       }
-      state.lastActorAt = device.feedback.temperature.at;
-      const reason = source + (state.rule.manualTargetBehavior === 'follow' ? ' · relative change' : ' · selected temperature');
-      this.applyRoomTarget(state, manualDesired(state.rule, desiredTarget(state), previous, actual, scale), 'manual', actual, reason);
+      state.lastActorAt = verification.report.at;
+      const reason = verification.source +
+        (state.rule.manualTargetBehavior === 'follow' ? ' · relative change' : ' · selected temperature');
+      const before = desiredTarget(state);
+      const desired = manualDesired(state.rule, before, previous, actual, device.data.temperature_scale);
+      this.applyRoomTarget(state, desired, 'manual', actual);
+      addHistory(state, this.now(), reason, before, desired, actual, verification.report);
+      state.recordedDesired = desired;
     } else if (state.verifyingTarget && equal(actual, previous)) {
+      const report = targetReport(device);
+      if (device.feedback && !confirmedReturn(device, previous, state.verifyingTarget.since, this.now())) {
+        report.failure = Math.abs(actual - previous) > 0.01 ? 'The precise Nest target differs from the previous setting.' :
+          'The previous Nest target needs a new confirmation on the current connection.';
+        return this.verifyTemperatureChange(state, device, actual, { report });
+      }
       delete state.verifyingTarget;
-      addHistory(state, this.now(), 'Temporary Nest change cleared', desiredTarget(state), desiredTarget(state), actual);
+      addHistory(state, this.now(), 'Temporary Nest change cleared', desiredTarget(state), desiredTarget(state), actual, report);
     }
     return true;
   }
@@ -2153,6 +2254,8 @@ export class ClimateAutomation {
           for (const candidate of this.states.values()) {
             if (candidate.rule.kind === 'temperature' && candidate.rule.thermostatId === state.rule.thermostatId) {
               const wasPaused = candidate.paused;
+              delete candidate.targetRecovery;
+              delete candidate.verifyingTarget;
               candidate.paused = payload.action === 'pause';
               if (candidate.paused) {
                 delete candidate.manualAdjustmentEpoch;

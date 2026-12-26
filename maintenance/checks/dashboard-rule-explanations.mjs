@@ -50,7 +50,11 @@ export async function checkRuleExplanations(page, output, label) {
             awayAt: mode === 'away-delay' ? now + 900000 : null, awaySince: now - 300000,
             overrideUntil: mode === 'override' ? now + 3600000 : null } } },
       { id: 'temperature-1', kind: 'temperature', name: 'Living balance', thermostatId: 'T1', enabled: true,
-        targetHistory: [{ at: now, before: 21, after: 22, nest: 23, reason: 'Wall thermostat · selected temperature' }],
+        targetHistory: [{ at: now, before: 21, after: 22, nest: 23, reason: 'Wall thermostat · selected temperature',
+          report: { method: 'LOCAL', at: now, status: 'CONFIRMED' } },
+        { at: now - 30000, after: 21, nest: 23, reason: 'Checking an unverified Nest change',
+          report: { method: 'LOCAL', at: now - 30000, status: 'ACCEPTED', failure: 'Google accepted the target but has not confirmed it.' } },
+        { at: now - 60000, after: 21, nest: 22, reason: 'Starting room target' }],
         temperatureControl: 'interval', phase: 'waiting', reason: 'Waiting for the minimum heating-target update interval.',
         roomTemperature: 25.5, desiredTemperature: 22, nestTarget: 23, lastAction: { value: 23, status: 'confirmed' },
         explanation: { evaluatedAt, sources, average: 25.5,
@@ -158,6 +162,8 @@ export async function checkRuleExplanations(page, output, label) {
     const history = thermostatCard.locator('.target-history');
     await history.locator('summary').click();
     assert.match(await history.innerText(), /Wall thermostat.*21.0.*22.0/s);
+    assert.match(await history.innerText(), /Nest heating target 23.0.*Wall thermostat · Confirmed by Google.*Action time/s);
+    assert.match(await history.innerText(), /awaiting confirmation.*Google accepted the target but has not confirmed it.*Starting room target/s);
     const fanText = () => card('living-fan').textContent();
     assert.match(await fanText(), /On · 50%/);
     assert.match(await fanText(), /Equal average:.*25\.0.*26\.0.*25\.5/);

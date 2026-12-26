@@ -54,7 +54,7 @@ import { URL } from 'node:url';
 // Import our modules
 import HomeKitDevice from './HomeKitDevice.js';
 import Connections from './connections.js';
-import { climateFeedback } from './google-feedback.js';
+import { climateFeedback, observedTraits } from './google-feedback.js';
 import GrpcTransport from './grpctransport.js';
 import { loadDeviceModules, getDeviceHKCategory } from './devices.js';
 import { processConfig } from './config.js';
@@ -719,21 +719,7 @@ export default class NestAccfactory {
 
             // traitStates
             if (Array.isArray(observeResponse?.traitStates) === true) {
-              // Tidy up our received trait states. This ensures we only have one status for the trait in the data we process
-              // We'll favour a trait with accepted status over the same with confirmed status
-              let traits = observeResponse.traitStates;
-              let acceptedKeys = new Set(
-                traits
-                  .filter((trait) => trait.stateTypes.includes('ACCEPTED') === true)
-                  .map((trait) => trait.traitId.resourceId + '/' + trait.traitId.traitLabel),
-              );
-
-              observeResponse.traitStates = [
-                ...traits.filter((trait) => acceptedKeys.has(trait.traitId.resourceId + '/' + trait.traitId.traitLabel) === false),
-                ...traits.filter((trait) => trait.stateTypes.includes('ACCEPTED') === true),
-              ];
-
-              for (let trait of observeResponse.traitStates) {
+              for (let trait of observedTraits(observeResponse.traitStates)) {
                 let resourceId = trait.traitId.resourceId;
                 let traitLabel = trait.traitId.traitLabel;
                 let patchValues = trait?.patch?.values ?? {};
