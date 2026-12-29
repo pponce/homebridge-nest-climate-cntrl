@@ -343,11 +343,22 @@ export default class NestAccfactory {
 
     // Cached accessories have no live account binding until discovery. A failed
     // first sign-in must not leave stored alarm readings marked as current.
-    const { Service, Characteristic } = this.api.hap;
+    const { Service, Characteristic, HapStatusError, HAPStatus } = this.api.hap;
     for (const service of accessory.services ?? []) {
-      if (service.UUID === Service.SmokeSensor.UUID || service.UUID === Service.CarbonMonoxideSensor.UUID) {
+      const smoke = service.UUID === Service.SmokeSensor.UUID;
+      if (!smoke && service.UUID !== Service.CarbonMonoxideSensor.UUID) {
+        continue;
+      }
+      // Homebridge restores identifiers before discovery. Do not add optional
+      // characteristics to a cached service that only has its alarm reading.
+      if (service.testCharacteristic(Characteristic.StatusActive)) {
         service.updateCharacteristic(Characteristic.StatusActive, false);
+      }
+      if (service.testCharacteristic(Characteristic.StatusFault)) {
         service.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
+      } else {
+        const alarm = smoke ? Characteristic.SmokeDetected : Characteristic.CarbonMonoxideDetected;
+        service.getCharacteristic(alarm).updateValue(new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE));
       }
     }
   }

@@ -109,6 +109,29 @@ test('platform restores valid cached identity, removes stale cache and shuts dow
   await callbacks.get('shutdown')();
 });
 
+test('cached alarm-only services signal No Response without adding characteristics or clearing an alarm', async () => {
+  const platform = new Platform({ ...log }, {}, { hap });
+  const accessory = new hap.Accessory('Cached Protect', hap.uuid.generate('cached-protect'));
+  const C = hap.Characteristic;
+  const smoke = accessory.addService(hap.Service.SmokeSensor, '', '1');
+  const co = accessory.addService(hap.Service.CarbonMonoxideSensor, '', '1');
+  const readings = [smoke.getCharacteristic(C.SmokeDetected), co.getCharacteristic(C.CarbonMonoxideDetected)];
+  for (const reading of readings) {
+    reading.updateValue(1);
+  }
+  const layout = () => accessory.services.map((service) => service.characteristics.map((entry) => entry.UUID));
+  const original = layout();
+  platform.configureAccessory(accessory);
+  assert.deepEqual(layout(), original);
+  assert.equal(platform.cachedAccessories[0], accessory);
+  for (const reading of readings) {
+    assert.equal(reading.value, 1);
+    await assert.rejects(reading.handleGetRequest(), (code) => code === hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    reading.updateValue(0);
+    assert.equal(await reading.handleGetRequest(), 0);
+  }
+});
+
 test('automation runs with web access disabled and restores a separate cached presence accessory', async (context) => {
   context.mock.method(Connections.prototype, 'start', () => {});
   const directory = await mkdtemp(path.join(tmpdir(), 'climate-platform-'));
