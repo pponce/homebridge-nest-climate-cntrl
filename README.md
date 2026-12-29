@@ -108,7 +108,9 @@ Need those capabilities? Use [upstream Nest Accfactory](https://github.com/n0rt0
 
 ### Nest Protect connection status
 
-If the plugin loses authorization, it marks the affected smoke and carbon monoxide sensors as inactive with a fault in HomeKit. The last reported alarm values remain visible. Treat them as historical until the plugin receives fresh readings from that Protect. The same check applies when Homebridge restores cached accessories at startup.
+If the plugin loses authorization, it marks the affected smoke and carbon monoxide sensors as inactive with a fault in HomeKit. Treat the last reported alarm values as historical until the plugin receives current smoke, carbon monoxide and connectivity readings from that Protect.
+
+At startup, Homebridge restores cached accessories with their existing HomeKit service layout. While waiting for current readings, sensors without a fault indicator report a communication error.
 
 Check the Homebridge log for the affected account and error code. Select **Reconnect** in the account warning to try the saved credentials again. If sign-in is rejected, review the account under **Menu → Accounts & web access** in Homebridge. Once readings resume, an offline device, a passed replacement date or a failed self-test can still cause a fault.
 
