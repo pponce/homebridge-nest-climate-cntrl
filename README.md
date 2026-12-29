@@ -106,6 +106,12 @@ Nest thermostats, associated Nest Temperature Sensors and Nest Heat Links suppor
 
 Need those capabilities? Use [upstream Nest Accfactory](https://github.com/n0rt0nthec4t/homebridge-nest-accfactory). Nest Accfactory can run alongside this plugin with separate device ownership; see [coexistence guidance](MIGRATION.md#running-alongside-upstream).
 
+### No Response after a restart
+
+When Homebridge starts, Apple Home may show **No Response** for a Nest thermostat, Heat Link, temperature sensor or Nest Home/Away sensor. Each accessory waits for its own data from Nest. If Google rejects sign-in, check the Homebridge log for the affected account and select **Reconnect** in the account warning. If needed, update the credentials under **Menu → Accounts & web access**.
+
+Apple Home commands sent while an accessory is waiting for data are rejected. They will not run later. Once the accessory responds, check its current state and make the change again if needed.
+
 ### Nest Protect connection status
 
 If the plugin loses authorization, it marks the affected smoke and carbon monoxide sensors as inactive with a fault in HomeKit. Treat the last reported alarm values as historical until the plugin receives current smoke, carbon monoxide and connectivity readings from that Protect.

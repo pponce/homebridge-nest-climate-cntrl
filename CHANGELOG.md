@@ -1,4 +1,14 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.28
+
+**Nest accessories wait for live data after a restart**
+
+- After Homebridge restarts, cached thermostats, Heat Links and Nest Home/Away sensors report a communication error to Apple Home until their own data arrives. This also applies to temperature and humidity sensors, fans, humidity controls and optional thermostat switches.
+- If Google refuses sign-in, unavailable controls reject changes. The plugin does not queue or replay those commands on reconnect.
+- Each accessory resumes independently, even when its first readings match the saved values. Existing HomeKit accessory and service identifiers are preserved.
+
+No configuration changes are required. See [No Response after a restart](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/v0.6.28/README.md#no-response-after-a-restart).
+
 ## v0.6.27
 
 **Nest Protect connection status and Heat Link hot water controls**
