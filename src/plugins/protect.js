@@ -46,6 +46,8 @@ import { buildMappedObject, createMappingContext } from '../translator.js';
 // Define constants
 import { LOW_BATTERY_LEVEL, DATA_SOURCE, PROTOBUF_RESOURCES, DEVICE_TYPE } from '../consts.js';
 
+const REFRESH_GRACE_MS = 5 * 60 * 1000;
+
 function hasSafetySummaryFailure(raw, failureType) {
   if (typeof failureType !== 'string' || failureType.trim() === '') {
     return false;
@@ -60,7 +62,9 @@ function hasSafetySummaryFailure(raw, failureType) {
 
 export default class NestProtect extends HomeKitDevice {
   static TYPE = DEVICE_TYPE.PROTECT;
-  static VERSION = '2026.12.28'; // Code version
+  static VERSION = '2026.12.29'; // Code version
+
+  #readingTimer;
 
   batteryService = undefined;
   smokeService = undefined;
@@ -104,6 +108,7 @@ export default class NestProtect extends HomeKitDevice {
   }
 
   onRemove() {
+    this.stopWatchingReadings();
     this.removeService(this.smokeService);
     this.removeService(this.carbonMonoxideService);
     this.removeService(this.batteryService);
@@ -115,10 +120,54 @@ export default class NestProtect extends HomeKitDevice {
   }
 
   onShutdown() {
+    this.stopWatchingReadings();
     // Clear motion sensor on shutdown to prevent stale status in HomeKit after restart
     if (this.motionService !== undefined) {
       this.motionService.updateCharacteristic(this.hap.Characteristic.MotionDetected, false);
     }
+  }
+
+  stopWatchingReadings() {
+    clearTimeout(this.#readingTimer);
+    this.#readingTimer = undefined;
+  }
+
+  // Only monitor a session whose renewal failed. Healthy event streams can
+  // legitimately be quiet, and unrelated devices cannot vouch for this one.
+  watchReadings(rawData, id, account, changes) {
+    const raw = rawData[id];
+    if (!raw?.value || (!account.refreshFailed && this.#readingTimer === undefined)) {
+      return;
+    }
+    if (changes) {
+      const fields = changes.get(id)?.fields;
+      const widget = 'widget_track.' + raw.value.thread_mac_address?.toUpperCase?.();
+      const fresh = raw.source === DATA_SOURCE.GOOGLE
+        ? ['safety_alarm_smoke', 'safety_alarm_co', 'liveness'].some((field) => fields?.has(field))
+        : fields?.has('smoke_status') || fields?.has('co_status') || changes.get(widget)?.fields.has('online');
+      if (fresh) {
+        this.stopWatchingReadings();
+      }
+    }
+    // Retrying login must not move the deadline. Login alone cannot clear it.
+    if (!account.refreshFailed || this.#readingTimer !== undefined || (!changes && this.deviceData.readingsUnavailable)) {
+      return;
+    }
+    this.#readingTimer = setTimeout(() => {
+      this.#readingTimer = undefined;
+      if (!account.authorised || rawData[id]?.connection !== raw.connection || this.deviceData.nest_google_device_uuid !== id) {
+        return;
+      }
+      invalidateReadings(rawData, raw.connection, id);
+      if (raw.source === DATA_SOURCE.NEST) {
+        account.refreshProtectBuckets = true;
+      }
+      this.log?.warn?.('No new readings from Nest Protect "%s" for five minutes after a refresh failure.', this.deviceData.description);
+      this.update({ readingsUnavailable: true }).catch(() => {
+        this.log?.error?.('Could not report the Nest Protect connection fault to HomeKit.');
+      });
+    }, REFRESH_GRACE_MS);
+    this.#readingTimer.unref?.();
   }
 
   onUpdate(deviceData) {
@@ -263,9 +312,10 @@ export default class NestProtect extends HomeKitDevice {
 
 // Keep device identity and the last HomeKit alarm values. Rebuild the live
 // readings from this account's next session, even when their values are unchanged.
-export function invalidateReadings(rawData, connection) {
+export function invalidateReadings(rawData, connection, id) {
+  const widget = 'widget_track.' + rawData[id]?.value?.thread_mac_address?.toUpperCase?.();
   for (const [key, raw] of Object.entries(rawData)) {
-    if (raw?.connection !== connection || !raw.value) {
+    if (raw?.connection !== connection || !raw.value || (id && key !== id && key !== widget)) {
       continue;
     }
     if (key.startsWith('topaz.')) {

@@ -187,6 +187,36 @@ test('HomeKit SET completes the real command route and rejects failed cloud writ
   assert.equal(flow.registered.length, 1);
 });
 
+test('a rejected Off command never broadcasts Off, even briefly, through the real HomeKit write route', async (context) => {
+  const flow = await setup(context);
+  await flow.send(Object.entries(flow.values).map(([label, values]) => trait('DEVICE_THERMOSTAT', label, values)));
+  const C = hap.Characteristic;
+  const mode = flow.device.thermostatService.getCharacteristic(C.TargetHeatingCoolingState);
+  const target = flow.device.thermostatService.getCharacteristic(C.TargetTemperature);
+  const events = [];
+  mode.on('change', (event) => events.push(event.newValue));
+  target.on('change', (event) => events.push(event.newValue));
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  flow.connection.grpcTransport.command = async () => {
+    started.resolve();
+    return pending.promise;
+  };
+  const rejected = assert.rejects(mode.handleSetRequest(C.TargetHeatingCoolingState.OFF));
+  await started.promise;
+  assert.equal(mode.value, C.TargetHeatingCoolingState.HEAT);
+  assert.deepEqual(events, []);
+  pending.resolve({ status: 14 });
+  await rejected;
+  assert.equal(mode.value, C.TargetHeatingCoolingState.HEAT);
+  assert.equal(flow.device.deviceData.hvac_mode, 'heat');
+  assert.deepEqual(events, []);
+  flow.connection.grpcTransport.command = async () => success();
+  await mode.handleSetRequest(C.TargetHeatingCoolingState.OFF);
+  assert.equal(mode.value, C.TargetHeatingCoolingState.OFF);
+  assert.equal(flow.device.deviceData.hvac_mode, 'off');
+});
+
 function loginFixture(context) {
   const errors = [];
   const callbacks = [];
@@ -219,6 +249,9 @@ function loginFixture(context) {
   });
   const login = { rejected: true };
   context.mock.method(globalThis, 'fetch', async (url) => {
+    if (login.unavailable) {
+      return Response.json({ error: 'temporarily_unavailable' });
+    }
     if (login.rejected) {
       return Response.json({ error: 'invalid_grant', detail: 'private-fixture' }, { status: 400 });
     }
@@ -303,9 +336,10 @@ test('cached Nest controls reject reads and writes until each device reports aft
   assert.equal(commands.mock.callCount(), 2);
 });
 
-test('rejected Google login faults only the affected Protect until fresh smoke, CO and liveness arrive', async (context) => {
+async function protectFixture(context) {
   const C = hap.Characteristic;
-  const { api, platform, run, accounts, observers, names, errors, login } = loginFixture(context);
+  const flow = loginFixture(context);
+  const { api, platform, run, names } = flow;
   const cached = names.map((serial) => {
     const accessory = new hap.Accessory(serial, HomeKitDevice.generateUUID(HomeKitDevice.PLUGIN_NAME, api, serial));
     const smoke = accessory.addService(hap.Service.SmokeSensor, '', 1);
@@ -328,9 +362,6 @@ test('rejected Google login faults only the affected Protect until fresh smoke, 
     assert.equal(co.getCharacteristic(C.CarbonMonoxideDetected).value, C.CarbonMonoxideDetected.CO_LEVELS_NORMAL);
   };
   await run('didFinishLaunching');
-  await accounts[0]();
-  check(cached[0], false);
-  assert.equal(platform.dashboard, undefined);
   const readings = fixtures.find((item) => item.name === 'protect').value;
   const report = (serial) => ({ traitStates: [
     trait('STRUCTURE_HOME', 'structure_info', { name: 'Home' }),
@@ -339,6 +370,53 @@ test('rejected Google login faults only the affected Protect until fresh smoke, 
       safety_alarm_smoke: { alarmState: 'ALARM_STATE_ALARM' },
     }).map(([label, value]) => trait('DEVICE_' + serial, label, value)),
   ] });
+  return { ...flow, cached, check, readings, report };
+}
+
+test('a failed renewal faults only silent Protect devices after five minutes and preserves smoke alarms', async (context) => {
+  const { accounts, observers, login, cached, check, readings, report } = await protectFixture(context);
+  login.rejected = false;
+  await accounts[0]();
+  await observers[0](report('FIRST'));
+  await observers[0](report('SECOND'));
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = async (ms) => {
+    context.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  await advance(600000);
+  check(cached[0], true);
+  login.unavailable = true;
+  await accounts[0]();
+  await advance(240000);
+  // Retrying the login, another Protect and unrelated traits cannot refresh FIRST.
+  await accounts[0]();
+  await observers[0]({ traitStates: [
+    trait('DEVICE_FIRST', 'label', { label: 'Landing' }),
+    trait('DEVICE_SECOND', 'liveness', readings.liveness),
+  ] });
+  await advance(59999);
+  check(cached[0], true);
+  await advance(1);
+  check(cached[0], false);
+  check(cached[1], true);
+  login.unavailable = false;
+  await accounts[0]();
+  check(cached[0], false);
+  await observers[1]({ traitStates: [trait('DEVICE_FIRST', 'liveness', readings.liveness)] });
+  check(cached[0], false);
+  await observers[1](report('FIRST'));
+  await observers[1](report('SECOND'));
+  await advance(600000);
+  check(cached[0], true);
+  check(cached[1], true);
+});
+
+test('rejected Google login faults only the affected Protect until fresh smoke, CO and liveness arrive', async (context) => {
+  const { platform, accounts, observers, names, errors, login, cached, check, readings, report } = await protectFixture(context);
+  await accounts[0]();
+  check(cached[0], false);
+  assert.equal(platform.dashboard, undefined);
   login.rejected = false;
   for (const [index, serial] of names.entries()) {
     await accounts[index]();

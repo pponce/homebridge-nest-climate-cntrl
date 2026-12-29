@@ -24,7 +24,7 @@
 // - runtime cleanup releases transient connection resources but keeps scheduled lifecycle timers intact
 // - shutdown() fully cleans up all connections and clears the registry
 //
-// Code version 2026.12.28
+// Code version 2026.12.29
 // Mark Hulskamp
 'use strict';
 
@@ -84,12 +84,14 @@ export default class Connections {
   #log = undefined;
   #onAuthorised = undefined;
   #onInvalidated;
+  #onRefreshFailed;
 
   constructor(options = {}) {
     if (options !== null && typeof options === 'object') {
       this.#config = options?.config ?? {};
       this.#log = options?.log;
       this.#onInvalidated = options.onInvalidated;
+      this.#onRefreshFailed = options.onRefreshFailed;
       this.#onAuthorised = typeof options?.onAuthorised === 'function' ? options.onAuthorised : undefined;
     }
   }
@@ -550,7 +552,10 @@ export default class Connections {
         ? 'Automatic retries stopped. Device updates are unavailable for this account. Check account settings or select Reconnect.'
         : 'Automatic retry scheduled.',
     );
-    if (!connection.refreshFailed) {
+    if (connection.refreshFailed) {
+      // The previous session may still deliver readings while we retry.
+      this.#onRefreshFailed?.(uuid, connection);
+    } else {
       this.#onInvalidated?.(uuid);
     }
   }

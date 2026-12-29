@@ -10,7 +10,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { importSource } from './helpers/import-source.js';
 import HomeKitDevice from '../src/HomeKitDevice/HomeKitDevice.js';
-import { LOW_BATTERY_LEVEL } from '../src/consts.js';
+import { DATA_SOURCE, LOW_BATTERY_LEVEL } from '../src/consts.js';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 let C = hap.Characteristic;
 let classes = {};
@@ -95,6 +96,104 @@ async function setup(context, name, data = {}) {
 function value(service, type) {
   return service.getCharacteristic(type).value;
 }
+
+for (const [serviceName, field, request, mode = 'heat'] of [
+  ['thermostatService', C.TargetHeatingCoolingState, C.TargetHeatingCoolingState.OFF],
+  ['thermostatService', C.TargetHeatingCoolingState, C.TargetHeatingCoolingState.COOL],
+  ['thermostatService', C.TargetTemperature, 23],
+  ['thermostatService', C.HeatingThresholdTemperature, 19, 'range'],
+  ['thermostatService', C.CoolingThresholdTemperature, 25, 'range'],
+  ['thermostatService', C.LockPhysicalControls, C.LockPhysicalControls.CONTROL_LOCK_ENABLED],
+  ['thermostatService', C.TemperatureDisplayUnits, C.TemperatureDisplayUnits.FAHRENHEIT],
+  ['fanService', C.Active, C.Active.ACTIVE],
+  ['fanService', C.RotationSpeed, 100],
+  ['humidifierDehumidifierService', C.Active, C.Active.ACTIVE],
+  ['humidifierDehumidifierService', C.RelativeHumidityHumidifierThreshold, 50],
+  ['humidifierDehumidifierService', C.RelativeHumidityDehumidifierThreshold, 65],
+]) {
+  test('no optimistic HomeKit events for ' + serviceName + ' ' + field.name + ' ' + request, async (context) => {
+    const { device } = await setup(context, 'thermostat', { has_fan: true, has_humidifier: true, has_dehumidifier: true });
+    await device.update({ hvac_mode: mode });
+    const service = device[serviceName];
+    const control = service.getCharacteristic(field);
+    const snapshot = () => service.characteristics.map((item) => item.value);
+    const previous = snapshot();
+    const events = [];
+    const logs = [];
+    device.log = { info: (...args) => logs.push(args) };
+    for (const item of service.characteristics) {
+      item.on('change', (event) => events.push([item.UUID, event.newValue]));
+    }
+    const pending = Promise.withResolvers();
+    device.set = () => pending.promise;
+    const rejected = assert.rejects(control.handleSetRequest(request));
+    await nextTurn();
+    assert.deepEqual(snapshot(), previous);
+    assert.deepEqual(events, []);
+    assert.deepEqual(logs, []);
+    pending.reject(new hap.HapStatusError(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE));
+    await rejected;
+    assert.equal(control.statusCode, hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    assert.deepEqual(snapshot(), previous);
+    assert.deepEqual(events, []);
+    assert.deepEqual(logs, []);
+    const accepted = Promise.withResolvers();
+    device.set = () => accepted.promise;
+    const result = control.handleSetRequest(request);
+    await nextTurn();
+    assert.deepEqual(events, []);
+    accepted.resolve();
+    await result;
+    assert.equal(control.value, request);
+    assert.ok(logs.length > 0);
+  });
+}
+
+test('a failed second humidity write cannot announce a combined mode', async (context) => {
+  const { device } = await setup(context, 'thermostat', { has_humidifier: true, has_dehumidifier: true });
+  const service = device.humidifierDehumidifierService;
+  const before = service.characteristics.map((item) => item.value);
+  device.set = async (values) => {
+    if (Object.hasOwn(values, 'dehumidifier_state')) {
+      throw new Error('Rejected');
+    }
+  };
+  await assert.rejects(device.setHumidifierDehumidifierMode(true, 0), /Rejected/);
+  assert.deepEqual(service.characteristics.map((item) => item.value), before);
+});
+
+test('a silent REST Protect expires independently, requests a full read and cancels monitoring on removal', async (context) => {
+  const id = 'topaz.TEST';
+  const { device } = await setup(context, 'protect', { nest_google_device_uuid: id, co_status: true });
+  const account = { authorised: true, refreshFailed: true };
+  const entry = (data) => ({ source: DATA_SOURCE.NEST, connection: 'account', value: data });
+  const raw = {
+    [id]: entry({ thread_mac_address: 'aa', smoke_status: 0, co_status: 1 }),
+    'widget_track.AA': entry({ online: true }),
+    'topaz.OTHER': entry({ thread_mac_address: 'bb', smoke_status: 0, co_status: 0 }),
+    'widget_track.BB': entry({ online: true }),
+  };
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  device.watchReadings(raw, id, account);
+  context.mock.timers.tick(240000);
+  device.watchReadings(raw, id, account, new Map([['widget_track.AA', { fields: new Set(['online']) }]]));
+  context.mock.timers.tick(60000);
+  assert.equal(raw[id].value.co_status, 1);
+  context.mock.timers.tick(240000);
+  await nextTurn();
+  assert.equal(raw[id].value.co_status, undefined);
+  assert.equal(raw['widget_track.AA'].value.online, undefined);
+  assert.equal(raw['topaz.OTHER'].value.co_status, 0);
+  assert.equal(raw['widget_track.BB'].value.online, true);
+  assert.equal(account.refreshProtectBuckets, true);
+  assert.equal(value(device.carbonMonoxideService, C.StatusFault), C.StatusFault.GENERAL_FAULT);
+  assert.equal(value(device.carbonMonoxideService, C.CarbonMonoxideDetected), C.CarbonMonoxideDetected.CO_LEVELS_ABNORMAL);
+  raw[id].value.co_status = 1;
+  device.watchReadings(raw, id, account, new Map([[id, { fields: new Set(['co_status']) }]]));
+  await device.remove();
+  context.mock.timers.tick(300000);
+  assert.equal(raw[id].value.co_status, 1);
+});
 
 for (let [capability, canHeat, canCool, modes] of [
   ['heat/cool', true, true, ['off', 'heat', 'cool', 'range', 'ecoheat', 'ecocool', 'ecorange']],

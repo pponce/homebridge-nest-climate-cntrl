@@ -387,10 +387,18 @@ export default class NestAccfactory {
   #createConnections() {
     return Connections.fromConfig(this.config, {
       log: this.log,
+      onRefreshFailed: (uuid, connection) => {
+        for (const tracked of this.#trackedDevices.values()) {
+          if (tracked.connection === uuid && tracked.type === DEVICE_TYPE.PROTECT) {
+            tracked.device.watchReadings(this.#rawData, tracked.nest_google_device_uuid, connection);
+          }
+        }
+      },
       onInvalidated: (uuid) => {
         this.#deviceModules?.get(DEVICE_TYPE.PROTECT)?.invalidateReadings?.(this.#rawData, uuid);
         for (const tracked of this.#trackedDevices.values()) {
           if (tracked.connection === uuid && tracked.type === DEVICE_TYPE.PROTECT) {
+            tracked.device.stopWatchingReadings();
             // Queue behind any in-flight reading without changing either alarm value.
             tracked.device.update({ readingsUnavailable: true }).catch(() => {
               this.log?.error?.('Could not report the Nest Protect connection fault to HomeKit.');
@@ -444,6 +452,10 @@ export default class NestAccfactory {
     const active = () => this.#connections?.get(uuid) === connection && connection.authorised === true &&
       connection.subscribeGeneration === generation;
     const requestToken = connection.token;
+    if (connection.refreshProtectBuckets) {
+      fullRead = true;
+      connection.refreshProtectBuckets = false;
+    }
 
     // By default, setup for a full data read from the Nest API
     let subscribeJSONData = undefined;
@@ -539,7 +551,10 @@ export default class NestAccfactory {
           // NOTE: This may over-report changes for complex values, but that is acceptable here
           // because this change set is only used to guide downstream processing.
           Object.keys(incomingValue).forEach((field) => {
-            if (existingValue[field] !== incomingValue[field]) {
+            // A repeated Protect reading still confirms the device is reporting.
+            if (existingValue[field] !== incomingValue[field] ||
+                (objectKey.startsWith('topaz.') && ['co_status', 'smoke_status'].includes(field)) ||
+                (objectKey.startsWith('widget_track.') && field === 'online')) {
               changedFields.add(field);
             }
           });
@@ -1043,7 +1058,11 @@ export default class NestAccfactory {
               if (trackedDevice.type === DEVICE_TYPE.PROTECT) {
                 trackedDevice.connection = resourceData?.connection;
                 // Partial data can report a new alarm, but cannot clear a connection fault.
-                deviceData.readingsUnavailable = !isFull || this.#connections?.get(trackedDevice.connection)?.authorised !== true;
+                const account = this.#connections?.get(trackedDevice.connection);
+                deviceData.readingsUnavailable = !isFull || account?.authorised !== true;
+                if (!deviceData.readingsUnavailable) {
+                  trackedDevice.device.watchReadings?.(this.#rawData, resourceId, account, changedData);
+                }
               }
               this.dashboard?.update(serialNumber, deviceModule.class.TYPE, deviceData, resourceData?.connection,
                 resourceData?.source === DATA_SOURCE.GOOGLE ? climateFeedback(
