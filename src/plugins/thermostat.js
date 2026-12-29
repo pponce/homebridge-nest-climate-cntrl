@@ -1207,17 +1207,20 @@ export default class NestThermostat extends HomeKitDevice {
       modeLabel = 'cooling';
     }
 
-    if (targetKey !== undefined) {
-      await this.set({ uuid: this.deviceData.nest_google_device_uuid, [targetKey]: temperature });
-      this.thermostatService.updateCharacteristic(characteristic, temperature);
-      this.#logTemperatureChange(
-        'HomeKit',
-        modeLabel,
-        temperature,
-        this.deviceData.hvac_mode?.toUpperCase?.().includes('ECO') === true,
-        this.deviceData.temperature_scale?.toUpperCase?.() === 'F' ? 'F' : 'C',
-      );
+    // A successful return would let HAP commit a write even when the current
+    // mode has no matching Nest target (for example, a single target in Auto).
+    if (targetKey === undefined) {
+      throw new this.hap.HapStatusError(this.hap.HAPStatus.INVALID_VALUE_IN_REQUEST);
     }
+    await this.set({ uuid: this.deviceData.nest_google_device_uuid, [targetKey]: temperature });
+    this.thermostatService.updateCharacteristic(characteristic, temperature);
+    this.#logTemperatureChange(
+      'HomeKit',
+      modeLabel,
+      temperature,
+      this.deviceData.hvac_mode?.toUpperCase?.().includes('ECO') === true,
+      this.deviceData.temperature_scale?.toUpperCase?.() === 'F' ? 'F' : 'C',
+    );
   }
 
   getTemperature(characteristic) {

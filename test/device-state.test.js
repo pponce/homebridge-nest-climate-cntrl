@@ -149,6 +149,18 @@ for (const [serviceName, field, request, mode = 'heat'] of [
   });
 }
 
+for (const [mode, field] of [['range', C.TargetTemperature], ['heat', C.CoolingThresholdTemperature]]) {
+  test('HomeKit rejects a temperature field unavailable in ' + mode + ' mode', async (context) => {
+    const { device, writes } = await setup(context, 'thermostat');
+    await device.update({ hvac_mode: mode });
+    const control = device.thermostatService.getCharacteristic(field);
+    const previous = control.value;
+    await assert.rejects(control.handleSetRequest(23), (status) => status === hap.HAPStatus.INVALID_VALUE_IN_REQUEST);
+    assert.equal(control.value, previous);
+    assert.deepEqual(writes, []);
+  });
+}
+
 test('a failed second humidity write cannot announce a combined mode', async (context) => {
   const { device } = await setup(context, 'thermostat', { has_humidifier: true, has_dehumidifier: true });
   const service = device.humidifierDehumidifierService;
