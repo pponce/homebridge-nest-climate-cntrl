@@ -57,7 +57,7 @@ import {
 
 export default class NestHeatlink extends HomeKitDevice {
   static TYPE = DEVICE_TYPE.HEATLINK;
-  static VERSION = '2026.12.28'; // Code version
+  static VERSION = '2026.12.29'; // Code version
 
   thermostatService = undefined; // Hotwater temperature control
   switchService = undefined; // Hotwater heating boost control
@@ -294,13 +294,13 @@ export default class NestHeatlink extends HomeKitDevice {
       },
     });
 
-    // We only support heating for this thermostat service
+    // Heat-only mode is fixed. No live setter replaces the startup write guard.
     this.addCharacteristic(this.thermostatService, this.hap.Characteristic.TargetHeatingCoolingState, {
       props: {
         validValues: [this.hap.Characteristic.TargetHeatingCoolingState.HEAT],
       },
       initialValue: this.hap.Characteristic.TargetHeatingCoolingState.HEAT,
-    });
+    }).removeOnSet();
   }
 
   #setupHotwaterBoost(deviceData = this.deviceData) {

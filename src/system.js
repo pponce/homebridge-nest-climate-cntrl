@@ -38,7 +38,7 @@
 // - Uses shared protobuf helpers for schema/type loading and traversal
 // - Creates and updates HomeKitDevice-based instances for supported device types
 //
-// Code version 2026.12.28
+// Code version 2026.12.29
 // Mark Hulskamp
 'use strict';
 
@@ -341,10 +341,31 @@ export default class NestAccfactory {
     rememberCachedIdentity(this.api, accessory.UUID);
     this.cachedAccessories.push(accessory);
 
-    // Cached accessories have no live account binding until discovery. A failed
-    // first sign-in must not leave stored alarm readings marked as current.
+    // Homebridge restores these services before account login. Keep the existing
+    // layout and values, but don't serve stale data or accept local-only writes.
     const { Service, Characteristic, HapStatusError, HAPStatus } = this.api.hap;
+    const climateServices = [
+      Service.Thermostat, Service.Switch, Service.OccupancySensor, Service.Fanv2,
+      Service.HumidifierDehumidifier, Service.HumiditySensor, Service.TemperatureSensor,
+    ];
+    const unavailable = () => {
+      throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    };
     for (const service of accessory.services ?? []) {
+      if (climateServices.some((type) => type.UUID === service.UUID)) {
+        for (const field of service.characteristics) {
+          if (field.UUID === Characteristic.Name.UUID || field.UUID === Characteristic.ConfiguredName.UUID) {
+            continue;
+          }
+          // A live update clears the read error. Device setup replaces onSet
+          // only when this accessory has enough data to bind its controls.
+          field.updateValue(new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE));
+          if (field.props.perms.includes('pw')) {
+            field.onSet(unavailable);
+          }
+        }
+        continue;
+      }
       const smoke = service.UUID === Service.SmokeSensor.UUID;
       if (!smoke && service.UUID !== Service.CarbonMonoxideSensor.UUID) {
         continue;

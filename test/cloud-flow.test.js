@@ -10,6 +10,7 @@ import HomeKitDevice from '../src/HomeKitDevice/HomeKitDevice.js';
 import { ClimateDashboard } from '../src/climate-dashboard.js';
 import GrpcTransport from '../src/grpctransport.js';
 import { fixtures } from './helpers/discovery-fixtures.js';
+import { DATA_SOURCE } from '../src/consts.js';
 
 let { default: Platform } = await importSource(new URL('../src/system.js', import.meta.url));
 let { default: Connections } = await importSource(new URL('../src/connections.js', import.meta.url));
@@ -186,8 +187,7 @@ test('HomeKit SET completes the real command route and rejects failed cloud writ
   assert.equal(flow.registered.length, 1);
 });
 
-test('rejected Google login faults only the affected Protect until fresh smoke, CO and liveness arrive', async (context) => {
-  const C = hap.Characteristic;
+function loginFixture(context) {
   const errors = [];
   const callbacks = [];
   const accounts = [];
@@ -197,7 +197,7 @@ test('rejected Google login faults only the affected Protect until fresh smoke, 
     version: 2.7,
     hap,
     on: (event, handler) => callbacks.push({ event, handler }),
-    registerPlatformAccessories: () => assert.fail('Protect should reuse its cached accessory'),
+    registerPlatformAccessories: () => assert.fail('Expected the cached accessory to be reused'),
   };
   const run = async (name) => {
     for (const { event, handler } of callbacks) {
@@ -217,9 +217,9 @@ test('rejected Google login faults only the affected Protect until fresh smoke, 
     observers.push(args.at(-1));
     return pending.promise;
   });
-  let rejectLogin = true;
+  const login = { rejected: true };
   context.mock.method(globalThis, 'fetch', async (url) => {
-    if (rejectLogin) {
+    if (login.rejected) {
       return Response.json({ error: 'invalid_grant', detail: 'private-fixture' }, { status: 400 });
     }
     if (String(url).endsWith('/session')) {
@@ -232,6 +232,80 @@ test('rejected Google login faults only the affected Protect until fresh smoke, 
     accounts: names.map((name) => ({ name, type: 'google', authMethod: 'refreshToken', refreshToken: 'private-fixture' })),
     options: { useNestAPI: false, eveHistory: false },
   }, api);
+  return { api, platform, run, accounts, observers, names, errors, login };
+}
+
+test('cached Nest controls reject reads and writes until each device reports after a refused login', async (context) => {
+  const { api, platform, run, accounts, observers, login } = loginFixture(context);
+  const C = hap.Characteristic;
+  const commands = context.mock.method(GrpcTransport.prototype, 'command', async () => success());
+  const house = fixtures.find((item) => item.name === 'homeaway').value;
+  const { processRawData } = await importSource(new URL('../src/plugins/homeaway.js', import.meta.url));
+  const [homeSerial] = Object.keys(processRawData({}, { STRUCTURE_HOME: { source: DATA_SOURCE.GOOGLE, value: house } }, {}));
+  const cached = (serial) => new hap.Accessory(serial, HomeKitDevice.generateUUID(HomeKitDevice.PLUGIN_NAME, api, serial));
+  const thermostat = cached('TEST');
+  const link = cached('HEATLINK');
+  const home = cached(homeSerial);
+  const room = thermostat.addService(hap.Service.Thermostat, '', 1);
+  const water = link.addService(hap.Service.Thermostat, '', 1);
+  const boost = link.addService(hap.Service.Switch, '', 1).getCharacteristic(C.On);
+  const occupancy = home.addService(hap.Service.OccupancySensor, '', 1).getCharacteristic(C.OccupancyDetected);
+  const current = room.getCharacteristic(C.CurrentTemperature);
+  const target = room.getCharacteristic(C.TargetTemperature);
+  const hot = water.getCharacteristic(C.TargetTemperature);
+  current.updateValue(21);
+  target.updateValue(20);
+  boost.updateValue(false);
+  occupancy.updateValue(C.OccupancyDetected.OCCUPANCY_DETECTED);
+  for (const accessory of [thermostat, link, home]) {
+    platform.configureAccessory(accessory);
+  }
+  const unavailable = (status) => status === hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE;
+  const blocked = async () => {
+    for (const field of [current, target, hot, boost, occupancy]) {
+      await assert.rejects(field.handleGetRequest(), unavailable);
+    }
+    for (const [field, value] of [[target, 23], [hot, 30], [boost, true]]) {
+      const before = field.value;
+      await assert.rejects(field.handleSetRequest(value), unavailable);
+      assert.equal(field.value, before);
+      await assert.rejects(field.handleGetRequest(), unavailable);
+    }
+    assert.equal(commands.mock.callCount(), 0);
+  };
+  await run('didFinishLaunching');
+  await accounts[0]();
+  await blocked();
+  login.rejected = false;
+  await accounts[0]();
+  const send = (id, values) => observers[0]({ traitStates: Object.entries(values).map(([key, value]) => trait(id, key, value)) });
+  await send('STRUCTURE_HOME', { structure_info: house.structure_info });
+  await blocked();
+  await send('STRUCTURE_HOME', { structure_mode: house.structure_mode });
+  assert.equal(await occupancy.handleGetRequest(), C.OccupancyDetected.OCCUPANCY_DETECTED);
+  await assert.rejects(current.handleGetRequest(), unavailable);
+  await assert.rejects(boost.handleSetRequest(true), unavailable);
+  await send('DEVICE_TEST', {
+    ...fixtures.find((item) => item.name === 'heatlink').value,
+    hot_water_trait: { temperature: { value: 50 } },
+    target_temperature_settings: {
+      enabled: { value: true },
+      targetTemperature: { setpointType: 'SET_POINT_TYPE_HEAT', heatingTarget: { value: 20 } },
+    },
+  });
+  assert.equal(await current.handleGetRequest(), 21);
+  assert.equal(await target.handleGetRequest(), 20);
+  assert.equal(await hot.handleGetRequest(), 55);
+  assert.equal(await boost.handleGetRequest(), false);
+  assert.equal(commands.mock.callCount(), 0);
+  await room.getCharacteristic(C.TemperatureDisplayUnits).handleSetRequest(C.TemperatureDisplayUnits.FAHRENHEIT);
+  await boost.handleSetRequest(true);
+  assert.equal(commands.mock.callCount(), 2);
+});
+
+test('rejected Google login faults only the affected Protect until fresh smoke, CO and liveness arrive', async (context) => {
+  const C = hap.Characteristic;
+  const { api, platform, run, accounts, observers, names, errors, login } = loginFixture(context);
   const cached = names.map((serial) => {
     const accessory = new hap.Accessory(serial, HomeKitDevice.generateUUID(HomeKitDevice.PLUGIN_NAME, api, serial));
     const smoke = accessory.addService(hap.Service.SmokeSensor, '', 1);
@@ -265,20 +339,20 @@ test('rejected Google login faults only the affected Protect until fresh smoke, 
       safety_alarm_smoke: { alarmState: 'ALARM_STATE_ALARM' },
     }).map(([label, value]) => trait('DEVICE_' + serial, label, value)),
   ] });
-  rejectLogin = false;
+  login.rejected = false;
   for (const [index, serial] of names.entries()) {
     await accounts[index]();
     await observers[index](report(serial));
     check(cached[index], true);
   }
-  rejectLogin = true;
+  login.rejected = true;
   await accounts[0]();
   await setImmediate();
   check(cached[0], false);
   check(cached[1], true);
   assert.equal(errors.filter((entry) => entry.includes('invalid_grant') && entry.includes('FIRST')).length, 2);
   assert.doesNotMatch(JSON.stringify(errors), /private-fixture/);
-  rejectLogin = false;
+  login.rejected = false;
   await accounts[0]();
   await observers[0](report('FIRST'));
   check(cached[0], false);
