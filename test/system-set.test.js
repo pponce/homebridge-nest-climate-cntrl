@@ -146,6 +146,28 @@ for (let command of [false, true]) {
   }
 }
 
+test('Heat Link keeps boolean boost state across accepted and rejected Google commands', async (context) => {
+  const reply = { status: 0, data: [{ traitOperations: [{ progress: 'COMPLETE' }] }] };
+  const flow = setup(DATA_SOURCE.GOOGLE, reply);
+  const device = deviceFor(context, flow, { hot_water_boost_active: false, hotwaterBoostTime: 3600 });
+  const boost = (state) => device.set({ hot_water_boost_active: state, hotwaterBoostTime: 3600 });
+  await assert.rejects(boost(true), AggregateError);
+  await assert.rejects(device.set({ hot_water_temperature: 60 }), AggregateError);
+  assert.equal(flow.requests.length, 0);
+  flow.raw[flow.id].value.hvac_equipment_capabilities = { hasHotWaterControl: true };
+  context.mock.timers.enable({ apis: ['Date'], now: 100123 });
+  await boost(true);
+  assert.equal(device.deviceData.hot_water_boost_active, true);
+  assert.equal(flow.requests[0][3].batchUpdateStateRequest[0].state.value.boostTimerEnd.seconds, 3700);
+  reply.status = 14;
+  await assert.rejects(boost(false), AggregateError);
+  assert.equal(device.deviceData.hot_water_boost_active, true);
+  reply.status = 0;
+  await boost(false);
+  assert.equal(device.deviceData.hot_water_boost_active, false);
+  assert.equal(flow.requests[2][3].batchUpdateStateRequest[0].state.value.boostTimerEnd.seconds, 0);
+});
+
 test('mixed Google outcomes attempt remaining fields and reject the whole local commit', async (context) => {
   let attempts = 0;
   let flow = setup(DATA_SOURCE.GOOGLE, () => ({

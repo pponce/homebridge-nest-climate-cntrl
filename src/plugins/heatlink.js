@@ -1,3 +1,4 @@
+// Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE.
 // Nest HeatLink - HomeKit integration
 // Part of homebridge-nest-accfactory
 //
@@ -56,7 +57,7 @@ import {
 
 export default class NestHeatlink extends HomeKitDevice {
   static TYPE = DEVICE_TYPE.HEATLINK;
-  static VERSION = '2026.10.18'; // Code version
+  static VERSION = '2026.12.28'; // Code version
 
   thermostatService = undefined; // Hotwater temperature control
   switchService = undefined; // Hotwater heating boost control
@@ -230,6 +231,15 @@ export default class NestHeatlink extends HomeKitDevice {
     }
   }
 
+  async #writeThermostat(setting, values) {
+    try {
+      await this.set({ uuid: this.deviceData.associated_thermostat, ...values });
+    } catch {
+      this.log?.error?.('Could not set %s on Heat Link "%s". Check the thermostat connection.', setting, this.deviceData.description);
+      throw new this.hap.HapStatusError(this.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+  }
+
   #setupHotwaterTemperature(deviceData = this.deviceData) {
     this.thermostatService = this.addService(this.hap.Service.Thermostat, '', 1, { messages: this.message.bind(this) });
     this.thermostatService.setPrimaryService();
@@ -241,15 +251,10 @@ export default class NestHeatlink extends HomeKitDevice {
         deviceData.temperature_scale.toUpperCase() === 'C'
           ? this.hap.Characteristic.TemperatureDisplayUnits.CELSIUS
           : this.hap.Characteristic.TemperatureDisplayUnits.FAHRENHEIT,
-      onSet: (value) => {
+      onSet: async (value) => {
         let unit = value === this.hap.Characteristic.TemperatureDisplayUnits.CELSIUS ? 'C' : 'F';
 
-        this.set({
-          uuid: this.deviceData.associated_thermostat,
-          temperature_scale: unit,
-        });
-
-        this.thermostatService.updateCharacteristic(this.hap.Characteristic.TemperatureDisplayUnits, value);
+        await this.#writeThermostat('temperature units', { temperature_scale: unit });
 
         this?.log?.info?.('Set temperature units on heat link "%s" to "%s"', this.deviceData.description, unit === 'C' ? '°C' : '°F');
       },
@@ -277,9 +282,9 @@ export default class NestHeatlink extends HomeKitDevice {
       // A missing target reading must still initialise within this Heat Link's configured bounds.
       initialValue:
         Number.isFinite(deviceData.hot_water_temperature) === true ? deviceData.hot_water_temperature : deviceData.hotwaterMinTemp,
-      onSet: (value) => {
+      onSet: async (value) => {
         if (value !== this.deviceData.hot_water_temperature) {
-          this.set({ uuid: this.deviceData.associated_thermostat, hot_water_temperature: value });
+          await this.#writeThermostat('hot water temperature', { hot_water_temperature: value });
 
           this?.log?.info?.('Set hotwater boiler temperature on heat link "%s" to "%s °C"', this.deviceData.description, value);
         }
@@ -303,14 +308,14 @@ export default class NestHeatlink extends HomeKitDevice {
 
     this.addCharacteristic(this.switchService, this.hap.Characteristic.On, {
       initialValue: deviceData.hot_water_boost_active === true,
-      onSet: (value) => {
+      onSet: async (value) => {
         if (value !== this.deviceData.hot_water_boost_active) {
-          this.set({
-            uuid: this.deviceData.associated_thermostat,
-            hot_water_boost_active: { state: value === true, time: this.deviceData.hotwaterBoostTime },
+          // SET commits matching keys to deviceData. Keep the switch boolean
+          // so a read before the next cloud report reflects an accepted write.
+          await this.#writeThermostat('hot water boost', {
+            hot_water_boost_active: value === true,
+            hotwaterBoostTime: this.deviceData.hotwaterBoostTime,
           });
-
-          this.switchService.updateCharacteristic(this.hap.Characteristic.On, value);
 
           this?.log?.info?.(
             'Set hotwater boost heating on heat link "%s" to "%s"',

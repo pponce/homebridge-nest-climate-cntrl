@@ -106,6 +106,12 @@ Nest thermostats, associated Nest Temperature Sensors and Nest Heat Links suppor
 
 Need those capabilities? Use [upstream Nest Accfactory](https://github.com/n0rt0nthec4t/homebridge-nest-accfactory). Nest Accfactory can run alongside this plugin with separate device ownership; see [coexistence guidance](MIGRATION.md#running-alongside-upstream).
 
+### Nest Protect connection status
+
+If the plugin loses authorization, it marks the affected smoke and carbon monoxide sensors as inactive with a fault in HomeKit. The last reported alarm values remain visible. Treat them as historical until the plugin receives fresh readings from that Protect. The same check applies when Homebridge restores cached accessories at startup.
+
+Check the Homebridge log for the affected account and error code. Select **Reconnect** in the account warning to try the saved credentials again. If sign-in is rejected, review the account under **Menu → Accounts & web access** in Homebridge. Once readings resume, an offline device, a passed replacement date or a failed self-test can still cause a fault.
+
 ## Get started
 
 **Previously used Nest Accfactory Plus?** Users of the earlier `homebridge-nest-accfactory-plus` plugin that was maintained here for legacy Google authentication should consult the [setup and pairing guide](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/main/MIGRATION.md) before installing Nest Climate Cntrl. Moving between these packages requires fresh setup and Apple Home pairing. Existing Nest Climate Cntrl installations can update normally.

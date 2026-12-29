@@ -1,4 +1,14 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.26
+
+**Nest Protect connection faults and Heat Link command errors**
+
+- When an account loses authorization, the plugin marks its Nest Protect smoke and carbon monoxide sensors as inactive with a fault in HomeKit. It preserves the last reported alarm values. Cached Protect accessories also start in this state until fresh readings arrive.
+- Homebridge logs rejected sign-ins at error level with the account name, error code and recovery steps. A successful sign-in alone cannot clear the connection fault. The plugin waits for fresh smoke, carbon monoxide and connectivity data from each Protect.
+- Heat Link waits for the thermostat to accept hot water boost, temperature and display unit changes. If a command fails, HomeKit receives a communication error and keeps the previous value. Homebridge logs the failed operation.
+
+Existing installations need no configuration changes. See [Nest Protect connection status](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/v0.6.26/README.md#nest-protect-connection-status).
+
 ## v0.6.25
 
 **Automatic recovery after a temporary Nest heating target change**

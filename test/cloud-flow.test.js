@@ -8,6 +8,8 @@ import test from 'node:test';
 import { importSource } from './helpers/import-source.js';
 import HomeKitDevice from '../src/HomeKitDevice/HomeKitDevice.js';
 import { ClimateDashboard } from '../src/climate-dashboard.js';
+import GrpcTransport from '../src/grpctransport.js';
+import { fixtures } from './helpers/discovery-fixtures.js';
 
 let { default: Platform } = await importSource(new URL('../src/system.js', import.meta.url));
 let { default: Connections } = await importSource(new URL('../src/connections.js', import.meta.url));
@@ -182,6 +184,112 @@ test('HomeKit SET completes the real command route and rejects failed cloud writ
   assert.equal(flow.device.deviceData.temperature_scale, 'C');
   await setImmediate();
   assert.equal(flow.registered.length, 1);
+});
+
+test('rejected Google login faults only the affected Protect until fresh smoke, CO and liveness arrive', async (context) => {
+  const C = hap.Characteristic;
+  const errors = [];
+  const callbacks = [];
+  const accounts = [];
+  const observers = [];
+  const pending = Promise.withResolvers();
+  const api = {
+    version: 2.7,
+    hap,
+    on: (event, handler) => callbacks.push({ event, handler }),
+    registerPlatformAccessories: () => assert.fail('Protect should reuse its cached accessory'),
+  };
+  const run = async (name) => {
+    for (const { event, handler } of callbacks) {
+      if (event === name) {
+        await handler();
+      }
+    }
+  };
+  context.after(async () => {
+    await run('shutdown');
+    pending.resolve({ status: 0 });
+  });
+  context.mock.method(Connections.prototype, 'start', function (id) {
+    accounts.push(() => this.connect(id));
+  });
+  context.mock.method(GrpcTransport.prototype, 'observe', (...args) => {
+    observers.push(args.at(-1));
+    return pending.promise;
+  });
+  let rejectLogin = true;
+  context.mock.method(globalThis, 'fetch', async (url) => {
+    if (rejectLogin) {
+      return Response.json({ error: 'invalid_grant', detail: 'private-fixture' }, { status: 400 });
+    }
+    if (String(url).endsWith('/session')) {
+      return Response.json({ access_token: 'session', userid: 'user', urls: { transport_url: 'https://transport.invalid' } });
+    }
+    return Response.json(String(url).endsWith('/issue_jwt') ? { jwt: 'jwt' } : { access_token: 'oauth' });
+  });
+  const names = ['FIRST', 'SECOND'];
+  const platform = new Platform({ error: (...args) => errors.push(args) }, {
+    accounts: names.map((name) => ({ name, type: 'google', authMethod: 'refreshToken', refreshToken: 'private-fixture' })),
+    options: { useNestAPI: false, eveHistory: false },
+  }, api);
+  const cached = names.map((serial) => {
+    const accessory = new hap.Accessory(serial, HomeKitDevice.generateUUID(HomeKitDevice.PLUGIN_NAME, api, serial));
+    const smoke = accessory.addService(hap.Service.SmokeSensor, '', 1);
+    const co = accessory.addService(hap.Service.CarbonMonoxideSensor, '', 1);
+    for (const service of [smoke, co]) {
+      service.updateCharacteristic(C.StatusActive, true);
+      service.updateCharacteristic(C.StatusFault, C.StatusFault.NO_FAULT);
+    }
+    smoke.updateCharacteristic(C.SmokeDetected, C.SmokeDetected.SMOKE_DETECTED);
+    co.updateCharacteristic(C.CarbonMonoxideDetected, C.CarbonMonoxideDetected.CO_LEVELS_NORMAL);
+    platform.configureAccessory(accessory);
+    return { smoke, co };
+  });
+  const check = ({ smoke, co }, active) => {
+    for (const service of [smoke, co]) {
+      assert.equal(service.getCharacteristic(C.StatusActive).value, active);
+      assert.equal(service.getCharacteristic(C.StatusFault).value, active ? C.StatusFault.NO_FAULT : C.StatusFault.GENERAL_FAULT);
+    }
+    assert.equal(smoke.getCharacteristic(C.SmokeDetected).value, C.SmokeDetected.SMOKE_DETECTED);
+    assert.equal(co.getCharacteristic(C.CarbonMonoxideDetected).value, C.CarbonMonoxideDetected.CO_LEVELS_NORMAL);
+  };
+  await run('didFinishLaunching');
+  await accounts[0]();
+  check(cached[0], false);
+  assert.equal(platform.dashboard, undefined);
+  const readings = fixtures.find((item) => item.name === 'protect').value;
+  const report = (serial) => ({ traitStates: [
+    trait('STRUCTURE_HOME', 'structure_info', { name: 'Home' }),
+    ...Object.entries({
+      ...readings, device_identity: { ...readings.device_identity, serialNumber: serial },
+      safety_alarm_smoke: { alarmState: 'ALARM_STATE_ALARM' },
+    }).map(([label, value]) => trait('DEVICE_' + serial, label, value)),
+  ] });
+  rejectLogin = false;
+  for (const [index, serial] of names.entries()) {
+    await accounts[index]();
+    await observers[index](report(serial));
+    check(cached[index], true);
+  }
+  rejectLogin = true;
+  await accounts[0]();
+  await setImmediate();
+  check(cached[0], false);
+  check(cached[1], true);
+  assert.equal(errors.filter((entry) => entry.includes('invalid_grant') && entry.includes('FIRST')).length, 2);
+  assert.doesNotMatch(JSON.stringify(errors), /private-fixture/);
+  rejectLogin = false;
+  await accounts[0]();
+  await observers[0](report('FIRST'));
+  check(cached[0], false);
+  const send = (label, value) => observers[2]({ traitStates: [trait('DEVICE_FIRST', label, value)] });
+  await send('label', { label: 'Hall' });
+  await send('safety_alarm_smoke', {});
+  await send('liveness', readings.liveness);
+  await send('safety_alarm_co', readings.safety_alarm_co);
+  check(cached[0], false);
+  await send('safety_alarm_smoke', { alarmState: 'ALARM_STATE_ALARM' });
+  check(cached[0], true);
 });
 
 test('retained Nest REST ingestion creates Protect and ignores retired thermostat/sensor buckets', { timeout: 2000 }, async (context) => {

@@ -38,7 +38,7 @@
 // - Uses shared protobuf helpers for schema/type loading and traversal
 // - Creates and updates HomeKitDevice-based instances for supported device types
 //
-// Code version 2026.11.10
+// Code version 2026.12.28
 // Mark Hulskamp
 'use strict';
 
@@ -340,12 +340,33 @@ export default class NestAccfactory {
     // This allows us to track if it has already been registered
     rememberCachedIdentity(this.api, accessory.UUID);
     this.cachedAccessories.push(accessory);
+
+    // Cached accessories have no live account binding until discovery. A failed
+    // first sign-in must not leave stored alarm readings marked as current.
+    const { Service, Characteristic } = this.api.hap;
+    for (const service of accessory.services ?? []) {
+      if (service.UUID === Service.SmokeSensor.UUID || service.UUID === Service.CarbonMonoxideSensor.UUID) {
+        service.updateCharacteristic(Characteristic.StatusActive, false);
+        service.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
+      }
+    }
   }
 
   #createConnections() {
     return Connections.fromConfig(this.config, {
       log: this.log,
-      onInvalidated: (uuid) => this.dashboard?.invalidate(uuid),
+      onInvalidated: (uuid) => {
+        this.#deviceModules?.get(DEVICE_TYPE.PROTECT)?.invalidateReadings?.(this.#rawData, uuid);
+        for (const tracked of this.#trackedDevices.values()) {
+          if (tracked.connection === uuid && tracked.type === DEVICE_TYPE.PROTECT) {
+            // Queue behind any in-flight reading without changing either alarm value.
+            tracked.device.update({ readingsUnavailable: true }).catch(() => {
+              this.log?.error?.('Could not report the Nest Protect connection fault to HomeKit.');
+            });
+          }
+        }
+        this.dashboard?.invalidate(uuid);
+      },
       onAuthorised: async (uuid, connection, details = {}) => {
         // Nest REST requests use the live account credentials and keep their existing loop.
         if (details?.wasAuthorised !== true) {
@@ -987,6 +1008,11 @@ export default class NestAccfactory {
                 }
               }
 
+              if (trackedDevice.type === DEVICE_TYPE.PROTECT) {
+                trackedDevice.connection = resourceData?.connection;
+                // Partial data can report a new alarm, but cannot clear a connection fault.
+                deviceData.readingsUnavailable = !isFull || this.#connections?.get(trackedDevice.connection)?.authorised !== true;
+              }
               this.dashboard?.update(serialNumber, deviceModule.class.TYPE, deviceData, resourceData?.connection,
                 resourceData?.source === DATA_SOURCE.GOOGLE ? climateFeedback(
                   resourceData, deviceModule.class.TYPE,
@@ -1345,25 +1371,23 @@ export default class NestAccfactory {
                 : { rcsSourceType: 'RCS_SOURCE_TYPE_BACKPLATE' };
           }
 
-          if (
-            key === 'hot_water_boost_active' &&
-            typeof value === 'object' &&
-            this.#rawData?.[nest_google_device_uuid]?.value?.hvac_equipment_capabilities?.hasHotWaterControl === true
-          ) {
-            // Turn hotwater boost heating on/off
+          if (key === 'hot_water_boost_active') {
+            const state = typeof value === 'boolean' ? value : value?.state;
+            const duration = typeof value === 'boolean' ? values.hotwaterBoostTime : value?.time;
+            if (typeof state !== 'boolean' ||
+                this.#rawData[nest_google_device_uuid].value?.hvac_equipment_capabilities?.hasHotWaterControl !== true) {
+              throw new Error('Hot water boost is unavailable for this thermostat');
+            }
             setUpdateTrait('hot_water_settings', 'type.nestlabs.com/nest.trait.hvac.HotWaterSettingsTrait');
-
-            let boostTime = Number.isFinite(Number(value?.time)) === true ? Number(value.time) : 30 * 60;
-
-            updateElement.state.value.boostTimerEnd = value?.state === true ? timestamp(Date.now() + boostTime * 1000) : timestamp(0);
+            const boostTime = Number.isFinite(Number(duration)) ? Number(duration) : 30 * 60;
+            updateElement.state.value.boostTimerEnd = state ? timestamp(Date.now() + boostTime * 1000) : timestamp(0);
           }
 
-          if (
-            key === 'hot_water_temperature' &&
-            Number.isFinite(Number(value)) === true &&
-            this.#rawData?.[nest_google_device_uuid]?.value?.hvac_equipment_capabilities?.hasHotWaterTemperature === true
-          ) {
-            // Set hotwater boiler temperature
+          if (key === 'hot_water_temperature') {
+            if (!Number.isFinite(Number(value)) ||
+                this.#rawData[nest_google_device_uuid].value?.hvac_equipment_capabilities?.hasHotWaterTemperature !== true) {
+              throw new Error('Hot water temperature is unavailable for this thermostat');
+            }
             setUpdateTrait('hot_water_settings', 'type.nestlabs.com/nest.trait.hvac.HotWaterSettingsTrait');
             updateElement.state.value.temperature = {
               ...(updateElement.state.value.temperature ?? {}),

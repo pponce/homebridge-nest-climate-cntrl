@@ -246,13 +246,41 @@ test('Heat Link updates temperature and boost independently, and restores option
   assert.deepEqual(flow.warnings, []);
 });
 
+for (const [field, requested] of [
+  [C.On, true],
+  [C.On, false],
+  [C.TargetTemperature, 60],
+  [C.TemperatureDisplayUnits, C.TemperatureDisplayUnits.FAHRENHEIT],
+]) {
+  test('Heat Link waits for confirmation and reports failed writes to HomeKit: ' + field.name + ' ' + requested, async (context) => {
+    const { device } = await setup(context, 'heatlink', { hot_water_boost_active: requested === false });
+    const errors = [];
+    const successes = [];
+    device.log = { error: (...args) => errors.push(args), info: (...args) => successes.push(args) };
+    const service = field === C.On ? device.switchService : device.thermostatService;
+    const characteristic = service.getCharacteristic(field);
+    const before = characteristic.value;
+    const pending = Promise.withResolvers();
+    device.set = () => pending.promise;
+    const rejection = assert.rejects(characteristic.handleSetRequest(requested));
+    assert.equal(characteristic.value, before);
+    pending.reject(new Error('private-fixture'));
+    await rejection;
+    assert.equal(characteristic.statusCode, hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    assert.equal(characteristic.value, before);
+    assert.deepEqual(successes, []);
+    assert.equal(errors.length, 1);
+    assert.doesNotMatch(JSON.stringify(errors), /private-fixture/);
+  });
+}
+
 test('Heat Link HomeKit commands address the associated thermostat', async (context) => {
   let flow = await setup(context, 'heatlink');
   await flow.device.thermostatService.getCharacteristic(C.TargetTemperature).handleSetRequest(60);
   await flow.device.switchService.getCharacteristic(C.On).handleSetRequest(true);
   assert.deepEqual(flow.writes, [
     { uuid: 'DEVICE_PARENT', hot_water_temperature: 60 },
-    { uuid: 'DEVICE_PARENT', hot_water_boost_active: { state: true, time: 1800 } },
+    { uuid: 'DEVICE_PARENT', hot_water_boost_active: true, hotwaterBoostTime: 1800 },
   ]);
 });
 

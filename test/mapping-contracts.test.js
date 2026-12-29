@@ -168,6 +168,38 @@ test('thermostat mapper refreshes and clears time zones when its paired home cha
 
 let protectGoogle = fixtures.find((fixture) => fixture.name === 'protect' && fixture.source !== DATA_SOURCE.NEST);
 let protectNest = fixtures.find((fixture) => fixture.name === 'protect' && fixture.source === DATA_SOURCE.NEST);
+for (const fixture of [protectGoogle, protectNest]) {
+  test('Protect reconnect needs new readings from its own account: ' + (fixture.source ?? DATA_SOURCE.GOOGLE), () => {
+    const { id, raw, run } = setup(fixture);
+    for (const resource of Object.values(raw)) {
+      resource.connection = 'affected';
+    }
+    raw['topaz.OTHER'] = { connection: 'other', value: { smoke_status: 0, co_status: 1 } };
+    const before = structuredClone(raw);
+    modules.protect.invalidateReadings(raw, 'affected');
+    assert.deepEqual(raw['topaz.OTHER'], before['topaz.OTHER']);
+    assert.equal(run().TEST.full, false);
+    assert.equal(run().TEST.data.smoke_status, undefined);
+    assert.equal(run().TEST.data.co_status, undefined);
+    if (fixture === protectNest) {
+      assert.equal(raw['widget_track.AABB'].value.online, undefined);
+      raw['widget_track.AABB'].value.online = true;
+      raw[id].value.smoke_status = 1;
+      raw[id].value.co_status = null;
+    } else {
+      assert.equal(raw[id].value.liveness, undefined);
+      raw[id].value.liveness = before[id].value.liveness;
+      raw[id].value.safety_alarm_smoke = { alarmState: 'ALARM_STATE_ALARM' };
+      raw[id].value.safety_alarm_co = { alarmState: 'ALARM_STATE_UNSPECIFIED' };
+    }
+    assert.equal(run().TEST.full, false);
+    assert.equal(run().TEST.data.smoke_status, true);
+    assert.equal(run().TEST.data.co_status, undefined);
+    raw[id].value = before[id].value;
+    assert.equal(run().TEST.full, true);
+    assert.equal(run().TEST.data.online, true);
+  });
+}
 for (let generation of [1, 2]) {
   for (let wired of [true, false]) {
     test('Protect model identification across both APIs: generation=' + generation + ', wired=' + wired, () => {

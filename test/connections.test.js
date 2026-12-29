@@ -68,7 +68,7 @@ const createRefreshHost = new Function('Connections', 'config', 'path', 'setTime
   'const DATA_SOURCE = {GOOGLE: "google"}; const GrpcTransport = {STATUS: {UNAUTHENTICATED: 16}};' +
   platformSource.match(/^const API_STREAM_.*$/gm).join('\n') + '\n' +
   'return new class {' +
-    '#connections; #rawData = {}; #trackedDevices = new Map(); config = config; nestStarts = 0; readings = [];' +
+    '#connections; #deviceModules; #rawData = {}; #trackedDevices = new Map(); config = config; nestStarts = 0; readings = [];' +
     'init() { this.#connections = this.#createConnections(); return this.#connections; }' +
     'async #subscribeNestAPI() { this.nestStarts++; }' +
     'async #processData() { this.readings.push(this.#rawData.DEVICE_TEST.value.target_temperature_settings.target); }' +
@@ -695,7 +695,7 @@ test('Google refresh invalidates stale data, retries ambiguous rejection and res
 
 test('explicit OAuth rejection stops retries, protects secrets and allows one manual reconnect per account', async (t) => {
   const logs = [];
-  const log = Object.fromEntries(['debug', 'info', 'error', 'success'].map((level) => [level, (...args) => logs.push(args)]));
+  const log = Object.fromEntries(['debug', 'info', 'error', 'success'].map((level) => [level, (...args) => logs.push([level, ...args])]));
   const { manager, uuid, connection } = setup(t, [legacyGoogle, account], { log });
   const replies = accepted();
   let rejected = true;
@@ -711,7 +711,9 @@ test('explicit OAuth rejection stops retries, protects secrets and allows one ma
   assert.equal(connection.authFailure.requiresAction, true);
   assert.equal(connection.authFailure.code, 'invalid_grant');
   assert.equal(connection.retryAt, null);
-  assert.match(JSON.stringify(logs), /invalid_grant/);
+  const failure = logs.find((entry) => entry[0] === 'error');
+  assert.deepEqual(failure.slice(2, 5), ['Google sign-in', 'Home', 'invalid_grant']);
+  assert.match(failure[5], /Device updates are unavailable.*Reconnect/);
   assert.doesNotMatch(JSON.stringify([logs, connection.authFailure]), /fixture-private/);
   t.mock.timers.tick(3600000);
   assert.equal(requests.mock.callCount(), 1);

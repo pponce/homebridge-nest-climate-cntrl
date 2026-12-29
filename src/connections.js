@@ -24,7 +24,7 @@
 // - runtime cleanup releases transient connection resources but keeps scheduled lifecycle timers intact
 // - shutdown() fully cleans up all connections and clears the registry
 //
-// Code version 2026.11.10
+// Code version 2026.12.28
 // Mark Hulskamp
 'use strict';
 
@@ -541,13 +541,18 @@ export default class Connections {
       clearTimeout(connection.subscribeTimer);
       clearTimeout(connection.observeTimer);
       this.#cleanupRuntime(uuid);
-      this.#onInvalidated?.(uuid);
     }
     const repeat = previous?.code === code && previous.stage === stage;
-    this.#log?.[repeat ? 'debug' : 'error']?.(
+    // A rejected manual sign-in also needs a visible error. Only deduplicate automatic retries.
+    this.#log?.[repeat && !requiresAction ? 'debug' : 'error']?.(
       '%s failed for "%s" (%s). %s', stage, connection.name, code,
-      requiresAction ? 'Automatic retries stopped. Check account settings or select Reconnect.' : 'Automatic retry scheduled.',
+      requiresAction
+        ? 'Automatic retries stopped. Device updates are unavailable for this account. Check account settings or select Reconnect.'
+        : 'Automatic retry scheduled.',
     );
+    if (!connection.refreshFailed) {
+      this.#onInvalidated?.(uuid);
+    }
   }
 
   get size() {

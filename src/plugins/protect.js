@@ -1,3 +1,4 @@
+// Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE.
 // Nest Protect - HomeKit integration
 // Part of homebridge-nest-accfactory
 //
@@ -59,7 +60,7 @@ function hasSafetySummaryFailure(raw, failureType) {
 
 export default class NestProtect extends HomeKitDevice {
   static TYPE = DEVICE_TYPE.PROTECT;
-  static VERSION = '2026.10.18'; // Code version
+  static VERSION = '2026.12.28'; // Code version
 
   batteryService = undefined;
   smokeService = undefined;
@@ -143,7 +144,8 @@ export default class NestProtect extends HomeKitDevice {
     }
     this.batteryService.updateCharacteristic(this.hap.Characteristic.ChargingState, this.hap.Characteristic.ChargingState.NOT_CHARGEABLE);
 
-    let isProtectActive = deviceData.online === true && Math.floor(Date.now() / 1000) <= deviceData.replacement_date;
+    const isProtectActive = deviceData.readingsUnavailable !== true && deviceData.online === true &&
+      Math.floor(Date.now() / 1000) <= deviceData.replacement_date;
 
     // Update smoke details
     // If Protect isn't online, replacement date has passed, or smoke self-test failed, report fault in HomeKit
@@ -256,6 +258,33 @@ export default class NestProtect extends HomeKitDevice {
         this.set({ uuid: this.deviceData.nest_google_device_uuid, ntp_green_led_enable: message.statusled });
       }
     }
+  }
+}
+
+// Keep device identity and the last HomeKit alarm values. Rebuild the live
+// readings from this account's next session, even when their values are unchanged.
+export function invalidateReadings(rawData, connection) {
+  for (const [key, raw] of Object.entries(rawData)) {
+    if (raw?.connection !== connection || !raw.value) {
+      continue;
+    }
+    if (key.startsWith('topaz.')) {
+      delete raw.value.smoke_status;
+      delete raw.value.co_status;
+    } else if (key.startsWith('widget_track.')) {
+      delete raw.value.online;
+    } else if (PROTOBUF_RESOURCES.PROTECT.includes(raw.value?.device_info?.typeName)) {
+      delete raw.value.liveness;
+      delete raw.value.safety_alarm_smoke;
+      delete raw.value.safety_alarm_co;
+    }
+  }
+}
+
+// An incomplete alarm trait must not clear a previously reported alarm.
+function googleAlarmStatus(state) {
+  if (['ALARM_STATE_IDLE', 'ALARM_STATE_HEADS_UP1', 'ALARM_STATE_HEADS_UP2', 'ALARM_STATE_ALARM'].includes(state)) {
+    return state === 'ALARM_STATE_ALARM';
   }
 }
 
@@ -457,11 +486,11 @@ const PROTECT_FIELD_MAP = {
     required: true,
     google: {
       fields: ['safety_alarm_smoke'],
-      translate: ({ raw }) => raw?.value?.safety_alarm_smoke?.alarmState === 'ALARM_STATE_ALARM',
+      translate: ({ raw }) => googleAlarmStatus(raw.value.safety_alarm_smoke?.alarmState),
     },
     nest: {
       fields: ['smoke_status'],
-      translate: ({ raw }) => raw?.value?.smoke_status !== 0,
+      translate: ({ raw }) => Number.isFinite(raw.value.smoke_status) ? raw.value.smoke_status !== 0 : undefined,
     },
   },
 
@@ -469,11 +498,11 @@ const PROTECT_FIELD_MAP = {
     required: true,
     google: {
       fields: ['safety_alarm_co'],
-      translate: ({ raw }) => raw?.value?.safety_alarm_co?.alarmState === 'ALARM_STATE_ALARM',
+      translate: ({ raw }) => googleAlarmStatus(raw.value.safety_alarm_co?.alarmState),
     },
     nest: {
       fields: ['co_status'],
-      translate: ({ raw }) => raw?.value?.co_status !== 0,
+      translate: ({ raw }) => Number.isFinite(raw.value.co_status) ? raw.value.co_status !== 0 : undefined,
     },
   },
 

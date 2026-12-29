@@ -23,7 +23,7 @@ let createAuthHost = new Function(
   'DEVICE_TYPE',
   'const Connections = { fromConfig: (config, options) => options };' +
     'return new class {' +
-    '#trackedDevices = trackedDevices; #rawData = rawData; config = {}; starts = [];' +
+    '#deviceModules; #trackedDevices = trackedDevices; #rawData = rawData; config = {}; starts = [];' +
     'async #subscribeNestAPI(uuid) { this.starts.push(["nest", uuid]); }' +
     'async #observeGoogleAPI(uuid) { this.starts.push(["google", uuid]); }' +
     'callback() { return this.#createConnections().onAuthorised; }' +
