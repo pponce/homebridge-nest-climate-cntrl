@@ -3,6 +3,8 @@
 
 # Nest Climate Cntrl
 
+[![Homebridge certification status](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-nest-climate-cntrl.json&style=flat&logo=homebridge&logoColor=white&label=)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
+
 **Nest Climate Cntrl is climate automation plugin for Homebridge.** Use Nest thermostats with temperature sensors (can be nest or any homebridge exposed temp sensor), room fans and presence sensors exposed by other Homebridge plugins. Manage your climate rules through a Homebridge configuration interface or a standalone web dashboard.
 
 **Stable release:** install `homebridge-nest-climate-cntrl` from npm. Climate rules are optional and disabled until you enable and save them.
