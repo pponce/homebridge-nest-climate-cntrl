@@ -1,4 +1,15 @@
 <!-- Modified by pponce for Nest Climate Cntrl; derived from Nest Accfactory. See NOTICE. -->
+## v0.6.29
+
+**Thermostat command confirmation and Nest Protect connection monitoring**
+
+- HomeKit waits for Nest to accept mode, temperature and fan changes. If a command fails, the plugin sends no temporary change to other controllers or automations. This also covers heating and cooling thresholds, display units and humidity controls.
+- In Auto mode, adjust the heating and cooling thresholds separately. HomeKit rejects a temperature field that the current mode cannot apply.
+- Child lock reports a failed command to Apple Home. Homebridge logs success only after Nest accepts the change.
+- If account renewal fails while the current session remains open, each Nest Protect has five minutes to report smoke, carbon monoxide or connectivity data. A silent Protect reports a fault on both sensors and retains its last alarm values. Login retries and updates from other devices do not extend its deadline.
+
+No configuration changes are required. See [thermostat commands](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/v0.6.29/README.md#thermostat-commands-in-apple-home) and [Nest Protect connection status](https://github.com/pponce/homebridge-nest-climate-cntrl/blob/v0.6.29/README.md#nest-protect-connection-status).
+
 ## v0.6.28
 
 **Nest accessories wait for live data after a restart**

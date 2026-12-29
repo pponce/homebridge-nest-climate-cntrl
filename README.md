@@ -106,6 +106,10 @@ Nest thermostats, associated Nest Temperature Sensors and Nest Heat Links suppor
 
 Need those capabilities? Use [upstream Nest Accfactory](https://github.com/n0rt0nthec4t/homebridge-nest-accfactory). Nest Accfactory can run alongside this plugin with separate device ownership; see [coexistence guidance](MIGRATION.md#running-alongside-upstream).
 
+### Thermostat commands in Apple Home
+
+When you change a Nest thermostat’s mode, temperature, fan, child lock, display units or humidity settings, the plugin waits for Nest to accept the command before publishing the change to HomeKit. A failed request returns an error to the controller that made it. Other controllers and automations keep the last reported state until a command succeeds or Nest reports a change.
+
 ### No Response after a restart
 
 When Homebridge starts, Apple Home may show **No Response** for a Nest thermostat, Heat Link, temperature sensor or Nest Home/Away sensor. Each accessory waits for its own data from Nest. If Google rejects sign-in, check the Homebridge log for the affected account and select **Reconnect** in the account warning. If needed, update the credentials under **Menu → Accounts & web access**.
@@ -115,6 +119,8 @@ Apple Home commands sent while an accessory is waiting for data are rejected. Th
 ### Nest Protect connection status
 
 If the plugin loses authorization, it marks the affected smoke and carbon monoxide sensors as inactive with a fault in HomeKit. Treat the last reported alarm values as historical until the plugin receives current smoke, carbon monoxide and connectivity readings from that Protect.
+
+If a temporary network failure interrupts account renewal, the existing connection may still receive updates. Each Protect gets five minutes to report smoke, carbon monoxide or connectivity data. While renewal is failing, each such report restarts the five-minute window for that device. A silent Protect shows a fault on both sensors and keeps its last alarm values. Signing back in alone does not clear the fault.
 
 At startup, Homebridge restores cached accessories with their existing HomeKit service layout. While waiting for current readings, sensors without a fault indicator report a communication error.
 
