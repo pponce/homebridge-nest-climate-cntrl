@@ -238,6 +238,7 @@ svg { display: block; }
 .fan-curve-off-segment { stroke-dasharray: 5 3; }
 .fan-curve-now { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 4; }
 .fan-curve-now-label { font-weight: 700; }
+.fan-curve-average { fill: var(--accent-deep); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .fan-curve-current { fill: var(--accent-deep); stroke: var(--surface); stroke-width: 1; }
 .fan-curve-reported { fill: var(--surface); stroke: var(--green); stroke-width: 2; }
 .fan-curve-key { display: grid; gap: 6px; margin-top: 8px; font-size: 12px; line-height: 1.4; }

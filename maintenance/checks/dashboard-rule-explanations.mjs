@@ -149,7 +149,28 @@ export async function checkRuleExplanations(page, output, label) {
     assert.ok((await page.locator('#overview-presence .automation-card').boundingBox()).width <= thermostatWidth + 1,
       'A single presence card keeps the thermostat card width');
     const graph = () => card('living-fan').locator('.fan-curve-graph svg');
+    const checkAverage = async (expected, lowerRow) => {
+      const layout = await graph().evaluate((svg) => {
+        const label = svg.querySelector('.fan-curve-average');
+        const box = label.getBBox();
+        const ticks = [...svg.querySelectorAll('.fan-curve-tick')].map((tick) => tick.getBBox());
+        const marker = Number(svg.querySelector('.fan-curve-now').getAttribute('x1'));
+        return {
+          text: label.textContent,
+          aligned: box.x <= marker && marker <= box.x + box.width,
+          inside: box.x >= 0 && box.x + box.width <= svg.viewBox.baseVal.width,
+          clear: ticks.every((tick) => box.y >= tick.y + tick.height ||
+            box.x >= tick.x + tick.width + 5 || box.x + box.width + 5 <= tick.x),
+          lower: box.y >= ticks[0].y + ticks[0].height,
+          aboveTitle: box.y + box.height <= svg.querySelector('.fan-curve-title').getBBox().y,
+        };
+      });
+      assert.equal(layout.text, expected);
+      assert.ok(layout.aligned && layout.inside && layout.clear && layout.aboveTitle, JSON.stringify(layout));
+      if (lowerRow !== undefined) assert.equal(layout.lower, lowerRow);
+    };
     await graph().waitFor();
+    await checkAverage('25.5°C');
     assert.equal(await card('guest-fan').locator('.fan-curve-figure').count(), 0);
     assert.equal(await card('office-fan').locator('.fan-curve-figure').count(), 0);
     assert.equal(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '56.25');
@@ -190,7 +211,7 @@ export async function checkRuleExplanations(page, output, label) {
       assert.match(await page.locator(selector).textContent(), pattern);
       assert.equal(await page.locator(selector + ' details').first().getAttribute('open') !== null, true,
         'Open explanations survive status refreshes');
-      if (mode === 'stale') assert.equal(await graph().locator('.fan-curve-current, .fan-curve-reported').count(), 0,
+      if (mode === 'stale') assert.equal(await graph().locator('.fan-curve-current, .fan-curve-reported, .fan-curve-average').count(), 0,
         'Stale automation has no current-position marker');
       if (mode === 'pending') assert.match(await card('living-fan').locator('.fan-curve-status').innerText(), /Awaiting fan feedback/);
     }
@@ -216,6 +237,7 @@ export async function checkRuleExplanations(page, output, label) {
       const chart = document.querySelector('#overview-fans .fan-curve-graph');
       return chart && Math.abs(chart.clientWidth - chart.querySelector('svg').viewBox.baseVal.width) < 1;
     });
+    await checkAverage('25.5°C', false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await card('living-fan').screenshot({ path: path.join(output, label + '-fan-curve-mobile.png') });
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -238,15 +260,20 @@ export async function checkRuleExplanations(page, output, label) {
       }
       if (mode === 'mapped-gap-on') assert.notEqual(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '0');
       if (mode === 'mapped-off') {
+        await checkAverage('22.5°C', true);
         await page.setViewportSize({ width: 390, height: 844 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await card('living-fan').screenshot({ path: path.join(output, label + '-fan-off-mobile.png') });
         await thermostatCard.screenshot({ path: path.join(output, label + '-control-temperature-mobile.png') });
         await page.setViewportSize({ width: 1280, height: 1000 });
       }
-      if (mode === 'mapped-unknown') assert.equal(await graph().locator('.fan-curve-current, .fan-curve-reported').count(), 0);
-      if (mode === 'mapped-hot') assert.equal(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '57');
+      if (mode === 'mapped-unknown') assert.equal(await graph().locator('.fan-curve-current, .fan-curve-reported, .fan-curve-average').count(), 0);
+      if (mode === 'mapped-hot') {
+        assert.equal(await graph().locator('.fan-curve-current').getAttribute('data-speed'), '57');
+        await checkAverage('32.0°C', true);
+      }
       if (mode === 'mapped-fahrenheit') {
+        await checkAverage('77.9°F');
         assert.match(await graph().getAttribute('aria-label'), /77.9°F/);
         assert.match(await thermostatCard.locator('.control-temperature').innerText(), /77.9°F/);
         assert.match(await thermostatCard.locator('.current-temperature').innerText(), /70.7/);

@@ -95,17 +95,23 @@ export function drawFanCurve(host, view, formatTemperature, unit) {
     if (view.offThrough < view.high) add('path', { d: path(view.points.slice(1)), class: 'fan-curve-line' });
   } else add('path', { d, class: 'fan-curve-line' });
   const ticks = width < 320 ? [view.low, view.high] : [view.low, (view.low + view.high) / 2, view.high];
-  ticks.forEach((value, index) => add('text', { x: x(value), y: bottom + 19,
-    'text-anchor': index === 0 ? 'start' : index === ticks.length - 1 ? 'end' : 'middle', class: 'fan-curve-axis' },
-  formatTemperature(value)));
-  add('text', { x: (left + right) / 2, y: height - 3, 'text-anchor': 'middle', class: 'fan-curve-axis' }, 'Room average · °' + unit);
+  const tickY = bottom + 19;
+  const tickLabels = ticks.map((value, index) => add('text', { x: x(value), y: tickY,
+    'text-anchor': index === 0 ? 'start' : index === ticks.length - 1 ? 'end' : 'middle',
+    class: 'fan-curve-axis fan-curve-tick' }, formatTemperature(value)));
+  const axisTitle = add('text', { x: (left + right) / 2, y: height - 3, 'text-anchor': 'middle',
+    class: 'fan-curve-axis fan-curve-title' }, 'Room average · °' + unit);
+  let averageLabel;
   if (view.average !== null) {
-    add('line', { x1: x(view.average), x2: x(view.average), y1: top, y2: bottom, class: 'fan-curve-now' });
-    add('text', { x: Math.max(left + 15, Math.min(right - 15, x(view.average))), y: 14,
+    const nowX = x(view.average);
+    add('line', { x1: nowX, x2: nowX, y1: top, y2: bottom, class: 'fan-curve-now' });
+    add('text', { x: Math.max(left + 15, Math.min(right - 15, nowX)), y: 14,
       'text-anchor': 'middle', class: 'fan-curve-axis fan-curve-now-label' }, 'Now');
-    if (view.reported !== null) add('circle', { cx: x(view.average), cy: y(view.reported), r: 7,
+    averageLabel = add('text', { x: nowX, y: tickY, 'text-anchor': 'middle',
+      class: 'fan-curve-axis fan-curve-average' }, formatTemperature(view.average));
+    if (view.reported !== null) add('circle', { cx: nowX, cy: y(view.reported), r: 7,
       class: 'fan-curve-reported', 'data-speed': view.reported });
-    if (view.current !== null) add('circle', { cx: x(view.average), cy: y(view.current), r: 4,
+    if (view.current !== null) add('circle', { cx: nowX, cy: y(view.current), r: 4,
       class: 'fan-curve-current', 'data-speed': view.current });
   } else if (view.reportedOff) {
     // Off is known independently of the room temperature; do not invent an x-axis reading.
@@ -115,6 +121,22 @@ export function drawFanCurve(host, view, formatTemperature, unit) {
     title.textContent = 'Fan reports Off; room temperature unavailable.'; marker.append(title);
   }
   host.replaceChildren(svg);
+  if (!averageLabel) return;
+
+  // Measure the rendered text so the current reading clears the ticks in either unit.
+  const bounds = averageLabel.getBBox();
+  const start = Math.max(2, Math.min(bounds.x, width - bounds.width - 2));
+  const crowded = tickLabels.some((tick) => {
+    const box = tick.getBBox();
+    return start < box.x + box.width + 6 && start + bounds.width + 6 > box.x;
+  });
+  if (start !== bounds.x) averageLabel.setAttribute('dx', start - bounds.x);
+  if (crowded) {
+    const extra = Math.ceil(bounds.height) + 4;
+    averageLabel.setAttribute('y', tickY + extra);
+    axisTitle.setAttribute('y', height + extra - 3);
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + (height + extra));
+  }
 }
 
 
