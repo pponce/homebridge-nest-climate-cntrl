@@ -128,6 +128,8 @@ svg { display: block; }
 .current-temperature { padding-top: 8px; font-size: 58px; line-height: 1; font-weight: 400; letter-spacing: -3.3px; font-variant-numeric: tabular-nums; }
 .current-temperature span { font-size: 24px; letter-spacing: -.5px; vertical-align: top; display: inline-block; margin-top: 8px; color: var(--muted); }
 .temperature-caption { display: block; margin-top: 9px; font-size: 11px; line-height: 1.4; letter-spacing: normal; color: var(--muted); }
+.adjusted-target { margin-top: 4px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.adjusted-target strong { color: var(--text); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .control-temperature { flex: 1 1 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border-radius: 10px; background: var(--accent-wash); }
 .control-temperature > div { min-width: 0; font-size: 12px; }
 .control-temperature small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
@@ -135,7 +137,6 @@ svg { display: block; }
 .controller-temperature { font-weight: 650; }
 .temperature-target { text-align: right; color: var(--muted); font-size: 10px; max-width: 100%; }
 .temperature-target strong { display: block; font-size: 19px; font-weight: 550; color: var(--text); margin-bottom: 1px; }
-.adjusted-target { display: block; margin-top: 5px; }
 .target-editor { width: 210px; max-width: 100%; text-align: left; }
 .target-editor[aria-busy="true"] { opacity: .7; }
 .target-field + .target-field { margin-top: 12px; }

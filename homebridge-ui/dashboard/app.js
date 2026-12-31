@@ -790,16 +790,20 @@ function renderTargetEditor(device) {
   return section;
 }
 
-function renderTarget(device, target, fallback) {
+function renderTarget(device, target, nestReading, nestTarget) {
   const model = device.temperatureTarget;
   const command = targetCommands.get(device.serial); const pending = command?.phase === 'pending';
   const shown = pending ? command.model : model;
-  const values = shown?.available ? shown.fields.map((field) => formatTemp(pending ? command.values[field.key] : field.value)).join('–') : fallback;
+  const values = shown?.available ? shown.fields.map((field) => formatTemp(pending ? command.values[field.key] : field.value)).join('–') : nestTarget;
   const label = shown?.source === 'room' ? 'Desired room' : 'Nest target · ' + (device.data.hvac_mode || 'Unknown mode');
   const editor = renderTargetEditor(device);
   if (editor) target.append(editor);
   else target.append(el('strong', values), el('span', label));
-  if (shown?.source === 'room') target.append(el('small', 'Nest target · ' + fallback, 'adjusted-target'));
+  if (shown?.source === 'room') {
+    const adjusted = el('div', 'Nest target · ', 'adjusted-target');
+    adjusted.append(el('strong', nestTarget));
+    nestReading.append(adjusted);
+  }
   if (!model?.available && model?.reason) { target.title = model.reason; }
 }
 
@@ -825,13 +829,14 @@ function renderThermostats() {
     current.append(document.createTextNode(actual), el('span', '°' + scale));
     current.append(el('small', 'Nest temperature', 'temperature-caption'));
     current.setAttribute('aria-label', 'Nest temperature ' + formatTemp(data.current_temperature));
+    const nestReading = el('div'); nestReading.append(current);
     const target = el('div', undefined, 'temperature-target');
     const nativeTarget = data.hvac_mode === 'heat' ? data.target_temperature_low ?? data.target_temperature :
       data.hvac_mode === 'cool' ? data.target_temperature_high ?? data.target_temperature : data.target_temperature;
     const targetText = data.hvac_mode === 'range' || data.hvac_mode === 'heatcool' ? formatTemp(data.target_temperature_low) + '–' + formatTemp(data.target_temperature_high) : formatTemp(nativeTarget);
     if (host) target.append(el('strong', targetText), document.createTextNode('Nest target · ' + (data.hvac_mode || 'Unknown mode')));
-    else renderTarget(device, target, targetText);
-    row.append(current, target);
+    else renderTarget(device, target, nestReading, targetText);
+    row.append(nestReading, target);
     const room = temperatureControlView(device, state.status, Boolean(available)).room;
     if (room) {
       const reading = el('div', undefined, 'control-temperature');

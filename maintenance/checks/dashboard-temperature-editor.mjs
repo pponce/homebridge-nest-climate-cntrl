@@ -48,6 +48,19 @@ export async function checkTemperatureEditor(browser, base, output) {
   });
   const target = () => form().locator('input').first();
   const form = () => page.locator('.target-editor');
+  const checkNestTarget = async (value) => {
+    const adjusted = page.locator('.adjusted-target');
+    assert.equal(await adjusted.innerText(), 'Nest target · ' + value);
+    const [caption, reading] = await page.locator('.temperature-row').evaluate((row) =>
+      ['.temperature-caption', '.adjusted-target'].map((selector) => {
+        const node = row.querySelector(selector);
+        const { x, y, height } = node.getBoundingClientRect();
+        return { x, y, height, size: parseFloat(getComputedStyle(node).fontSize) };
+      }));
+    assert.ok(reading.y >= caption.y + caption.height && Math.abs(reading.x - caption.x) < 1,
+      'The reported target sits directly below the Nest temperature caption');
+    assert.ok(reading.size > caption.size, 'The reported target is larger than the caption');
+  };
   const refresh = async () => {
     await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
     await page.waitForFunction(() => !document.getElementById('refresh-status').disabled);
@@ -60,7 +73,7 @@ export async function checkTemperatureEditor(browser, base, output) {
     await page.goto(base); await form().waitFor();
     assert.equal(await target().inputValue(), '22.0');
     assert.equal(await page.locator('.target-edit-button').count(), 0, 'Target controls are directly available');
-    assert.match(await page.locator('.adjusted-target').innerText(), /24.0°C/);
+    await checkNestTarget('24.0°C');
 
     await form().getByLabel('Desired room temperature (°C)', { exact: true }).fill('22.5');
     assert.equal(await form().getByLabel('Desired room temperature (°C)', { exact: true }).inputValue(), '22.5');
@@ -95,6 +108,7 @@ export async function checkTemperatureEditor(browser, base, output) {
     assert.equal(await form().getByRole('button', { name: 'Set temperature', exact: true }).isDisabled(), true);
     await form().getByRole('button', { name: 'Cancel', exact: true }).click();
     stage = 'native optimistic confirmation';
+    assert.equal(await page.locator('.adjusted-target').count(), 0, 'Direct Nest controls already show the target');
      await form().getByLabel('Heat to (°C)', { exact: true }).fill('25'); await apply();
     assert.equal(await target().inputValue(), '25.0');
     assert.match(await page.locator('.target-feedback').innerText(), /Waiting for Nest/);
@@ -141,7 +155,9 @@ export async function checkTemperatureEditor(browser, base, output) {
     disconnected = true; await refresh(); assert.equal(await target().isDisabled(), true);
     disconnected = false;
     await page.setViewportSize({ width: 1440, height: 1000 }); source = 'room'; mode = 'heat';
-    await refresh();  await page.screenshot({ path: path.join(output, 'temperature-room-desktop.png'), fullPage: true });
+    await refresh();
+    await checkNestTarget('71.6°F');
+    await page.screenshot({ path: path.join(output, 'temperature-room-desktop.png'), fullPage: true });
     await page.emulateMedia({ colorScheme: 'dark' }); await page.screenshot({ path: path.join(output, 'temperature-room-dark.png'), fullPage: true });
     assert.deepEqual(errors, []);
     console.log('Direct temperature controls: room/native targets, C/F, range validation, polling drafts, stale controller, confirmation, timeout, rejection, lost response, cancellation and mobile layout passed.');
